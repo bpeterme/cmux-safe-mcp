@@ -19,6 +19,8 @@ below. The tests pin them with a fake cmux (`PaneTests` in
 | `cmux_pane_key` | `send-key --workspace <ws> --surface <p> enter\|escape\|tab\|up\|down\|ctrl-c` |
 | `cmux_pane_read` | `read-screen --workspace <ws> --surface <p> --lines <1-200>` |
 | `cmux_pane_close` | `close-surface --workspace <ws> --surface <p> --force` |
+| `cmux_pane_focus` | `list-panes --workspace <ws> --json` to find the pane `pane:N` that holds `<p>`, then `focus-pane --workspace <ws> --pane <pane:N>` |
+| `cmux_pane_resize` | the same lookup, then `resize-pane --workspace <ws> --pane <pane:N> -L\|-R\|-U\|-D --amount <1-2000>` |
 | (every pane tool) | `read-screen --workspace <ws> --surface <p> --lines 1` to see if a pane still exists |
 
 ## Checked against the cmux source (2026-11-17)
@@ -35,6 +37,9 @@ Checked in `CLI/cmux.swift`, `CLI/CMUXCLI+Paste.swift` and
 - `new-split` prints `OK surface:N workspace:N`; `--command` runs the
   command in a shell that stays open, hence `exec ... || exit`.
 - `rename-tab` takes the title as the last argument (or `--title`).
+- `focus-pane` and `resize-pane` take a pane (`pane:N`), not a surface;
+  `resize-pane` hands its direction to the app as left, right, up or down
+  (tmux style: the border moves that way). Checked 2026-11-28.
 - `read-screen --lines N` returns the last N lines, scrollback included.
 - `send` and `send-key` without `--force` refuse to type into an agent
   prompt that holds a draft or an open question. The pane tools never pass
@@ -57,6 +62,9 @@ P=surface:7
 cmux --json list-panes --workspace "$WS"                                       # container_frame.width and each pane's pixel_frame.width, in points
 cmux resize-pane --workspace "$WS" --pane pane:1 -R --amount 100              # use your pane's ref from above: its right edge moves about 100 points
 cmux resize-pane --workspace "$WS" --pane pane:1 -L --amount 100              # and back: -L moves the right edge left
+cmux resize-pane --workspace "$WS" --pane pane:2 -L --amount 100              # the new pane's ref from list-panes: its left border moves left, it gets wider
+cmux focus-pane --workspace "$WS" --pane pane:2                               # the cursor is in the new pane
+cmux focus-pane --workspace "$WS" --pane pane:1                               # and back in yours
 cmux new-split down --workspace "$WS" --surface "$P" --command "exec zsh || exit"         # a second pane opens below it; yours keeps its full height
 cmux close-surface --workspace "$WS" --surface surface:8 --force               # use the ref it printed; the first pane is full height again
 cmux rename-tab --workspace "$WS" --surface "$P" cli-check                      # the new pane's tab reads cli-check
