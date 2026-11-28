@@ -478,6 +478,13 @@ def tool_progress(cfg, args):
     return {"workspace": own, "progress": value, "label": label}
 
 
+def tool_log(cfg, args):
+    message = text_arg(args, "message", 500)
+    own = own_or_refuse(cfg)
+    cmux(cfg, ["log", "--workspace", own, message])
+    return {"workspace": own, "logged": message}
+
+
 def tool_close(cfg, args):
     w = workspace_arg(cfg, args)
     items = workspaces(cfg)
@@ -718,6 +725,8 @@ TOOLS = [
                                         "key": {"type": "string", "description": "default: agent"}}, []),
     ("cmux_progress", tool_progress, "Shows a progress bar in this session's sidebar entry, or clears it with "
      "value null.", {"value": {"type": ["number", "null"], "description": "0 to 1"}, "label": {"type": "string"}}, []),
+    ("cmux_log", tool_log, "Adds one line to the log in this session's sidebar entry, e.g. a finished step.",
+     {"message": {"type": "string"}}, ["message"]),
     ("cmux_close", tool_close, "Closes a workspace and ends whatever runs in it. Ask the user first.", WS, ["workspace"]),
     ("cmux_pane_open", tool_pane_open, "Opens a pane right of this session's that runs one of the user's named "
      "commands (e.g. another agent); more panes stack in that column. The pane closes when the command ends.", {
