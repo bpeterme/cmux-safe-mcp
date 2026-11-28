@@ -301,19 +301,23 @@ class OwnWorkspaceTests(Base):
         self.call("cmux_status", {"value": None})
         self.call("cmux_progress", {"value": 0.5, "label": "build"})
         self.call("cmux_progress", {"value": None})
+        self.call("cmux_log", {"message": "tests pass"})
         own = ["--workspace", "workspace:1"]
         self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] != "list-workspaces"], [
             ["notify", "--title", "Done", "--body", "Tests pass"] + own,
             ["set-status", "agent", "tests running"] + own,
             ["clear-status", "agent"] + own,
             ["set-progress", "0.500", "--label", "build"] + own,
-            ["clear-progress"] + own])
+            ["clear-progress"] + own,
+            ["log"] + own + ["tests pass"]])
 
     def test_unknown_own_workspace_is_refused(self):
         self.assertIn("workspace is unknown", self.refused("cmux_notify", {"title": "x"}))
         os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
         self.refused("cmux_progress", {"value": 2})
         self.refused("cmux_status", {"key": "a b", "value": "x"})
+        self.refused("cmux_log", {"message": "two\nlines"})
+        self.refused("cmux_log", {"message": "--level error"})
 
     def test_close_is_opt_in_and_never_the_own_workspace(self):
         self.assertIn("unknown tool", self.refused("cmux_close", {"workspace": "workspace:2"}))
