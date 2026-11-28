@@ -47,6 +47,9 @@ DEFAULT_LEAD_WIDTH = 60  # percent of the window the session's own pane keeps wh
 KEYS = {"enter": "enter", "escape": "escape", "tab": "tab", "up": "up", "down": "down",
         "ctrl-c": "ctrl-c"}
 READ_LINES_MAX = 200
+PANE_RE = re.compile(r"^pane:\d{1,20}$")
+DIRECTIONS = {"left": "-L", "right": "-R", "up": "-U", "down": "-D"}  # the way the border moves (tmux resize-pane -L/-R/-U/-D)
+RESIZE_MAX = 2000  # points
 SOURCE_KEYS = {"repos", "clone"}
 # Fields of cmux's workspace list passed on. Not the others: cmux also reports
 # the latest messages of agents running in each workspace.
@@ -405,6 +408,14 @@ def tool_select(cfg, args):
     return {"selected": w}
 
 
+def tool_move(cfg, args):
+    w, index = workspace_arg(cfg, args), args.get("index")
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= 999:
+        raise Refused("index must be a number from 0 (the top of the sidebar) to 999")
+    cmux(cfg, ["reorder-workspace", "--workspace", w, "--index", str(index)])
+    return {"workspace": w, "index": index}
+
+
 def tool_rename(cfg, args):
     w, title = workspace_arg(cfg, args), text_arg(args, "title", 100)
     action(cfg, w, "--action", "rename", "--title", title)
@@ -684,6 +695,38 @@ def tool_pane_read(cfg, args):
                                               "--lines", str(lines)])}
 
 
+def cmux_pane_of(cfg, ref, rec):
+    """cmux's pane (pane:N) that holds the surface ref: focus-pane and resize-pane
+    take panes, the pane tools hand out surfaces."""
+    try:
+        data = json.loads(cmux(cfg, ["list-panes", "--workspace", rec["workspace"], "--json"]))
+        pane = next(p["ref"] for p in data["panes"]
+                    if ref in (p.get("surface_refs") or []) + (p.get("surface_ids") or []))
+    except (ValueError, KeyError, TypeError, StopIteration):
+        pane = None
+    if not isinstance(pane, str) or not PANE_RE.match(pane):
+        raise Refused(f"cmux list-panes does not show {ref}: is it still open? (see cmux_pane_list)")
+    return pane
+
+
+def tool_pane_focus(cfg, args):
+    ref, rec = owned_pane(cfg, args)
+    cmux(cfg, ["focus-pane", "--workspace", rec["workspace"], "--pane", cmux_pane_of(cfg, ref, rec)])
+    return {"pane": ref, "focused": True}
+
+
+def tool_pane_resize(cfg, args):
+    ref, rec = owned_pane(cfg, args)
+    direction, amount = args.get("direction"), args.get("amount", 100)
+    if direction not in DIRECTIONS:
+        raise Refused(f"direction must be one of: {', '.join(DIRECTIONS)}")
+    if isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= RESIZE_MAX:
+        raise Refused(f"amount must be a number of points from 1 to {RESIZE_MAX}")
+    cmux(cfg, ["resize-pane", "--workspace", rec["workspace"], "--pane", cmux_pane_of(cfg, ref, rec),
+               DIRECTIONS[direction], "--amount", str(amount)])
+    return {"pane": ref, "direction": direction, "amount": amount}
+
+
 def tool_pane_close(cfg, args):
     ref, rec = owned_pane(cfg, args)
     with Lock():
@@ -711,6 +754,8 @@ TOOLS = [
          "source": {"type": "string", "description": "a git host from the user's settings, e.g. github or gitlab "
                     "(default: the first that has the repo)"}}, ["repo"]),
     ("cmux_select", tool_select, "Switches cmux to a workspace.", WS, ["workspace"]),
+    ("cmux_move", tool_move, "Moves a workspace to a place in the sidebar; 0 is the top.",
+     dict(WS, index={"type": "integer"}), ["workspace", "index"]),
     ("cmux_rename", tool_rename, "Renames a workspace.", dict(WS, title={"type": "string"}), ["workspace", "title"]),
     ("cmux_color", tool_color, "Sets a workspace's color, or clears it with color null.",
      dict(WS, color={"type": ["string", "null"], "description": "#RRGGBB or one of: " + ", ".join(COLORS)}),
@@ -740,11 +785,17 @@ TOOLS = [
      dict(PANE, key={"type": "string", "enum": list(KEYS)}), ["pane", "key"]),
     ("cmux_pane_read", tool_pane_read, "The last lines on the screen of a pane this session opened.",
      dict(PANE, lines={"type": "integer", "description": f"1 to {READ_LINES_MAX}, default 50"}), ["pane"]),
+    ("cmux_pane_focus", tool_pane_focus, "Puts the keyboard focus on a pane this session opened.", PANE, ["pane"]),
+    ("cmux_pane_resize", tool_pane_resize, "Resizes a pane this session opened by moving its border in "
+     "direction, as tmux resize-pane does; the pane next to it gives or takes the space.",
+     dict(PANE, direction={"type": "string", "enum": list(DIRECTIONS)},
+          amount={"type": "integer", "description": f"points, 1 to {RESIZE_MAX}, default 100"}),
+     ["pane", "direction"]),
     ("cmux_pane_close", tool_pane_close, "Closes a pane this session opened and ends what runs in it.", PANE, ["pane"]),
 ]
 EXTRA_TOOLS = {"cmux_close": "close", "cmux_pane_open": "panes", "cmux_pane_list": "panes",
                "cmux_pane_send": "panes", "cmux_pane_key": "panes", "cmux_pane_read": "panes",
-               "cmux_pane_close": "panes"}
+               "cmux_pane_close": "panes", "cmux_pane_focus": "panes", "cmux_pane_resize": "panes"}
 NOTE = ("cmux tools: the user's terminal app on their Mac. Workspaces are tabs in its sidebar. These tools "
         "cannot type into terminals or read them, except panes this session opened with cmux_pane_open "
         "(when the user allows it).")

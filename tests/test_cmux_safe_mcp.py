@@ -267,6 +267,7 @@ class WorkspaceToolTests(Base):
         self.call("cmux_describe", {"workspace": "workspace:2", "description": "Ship it"})
         self.call("cmux_describe", {"workspace": "workspace:2", "description": None})
         self.call("cmux_pin", {"workspace": "workspace:2", "pinned": True})
+        self.call("cmux_move", {"workspace": "workspace:2", "index": 0})
         w = ["--workspace", "workspace:2"]
         self.assertEqual([c["argv"] for c in self.calls()], [
             ["select-workspace"] + w,
@@ -275,7 +276,8 @@ class WorkspaceToolTests(Base):
             ["workspace-action", "--action", "clear-color"] + w,
             ["workspace-action", "--action", "set-description", "--description", "Ship it"] + w,
             ["workspace-action", "--action", "clear-description"] + w,
-            ["workspace-action", "--action", "pin"] + w])
+            ["workspace-action", "--action", "pin"] + w,
+            ["reorder-workspace"] + w + ["--index", "0"]])
 
     def test_arguments_are_checked(self):
         for args in [{"workspace": "2"}, {"workspace": "workspace:2; ls"}, {"workspace": "--window"},
@@ -283,12 +285,15 @@ class WorkspaceToolTests(Base):
                      {"workspace": "workspace:2", "title": "x" * 101}, {"workspace": "workspace:2"}]:
             self.refused("cmux_rename", args)
         self.refused("cmux_pin", {"workspace": "workspace:2", "pinned": "yes"})
+        for index in [-1, 1000, "0", True, 1.5]:
+            self.refused("cmux_move", {"workspace": "workspace:2", "index": index})
         self.assertIn("does not take", self.refused("cmux_select", {"workspace": "workspace:2", "x": 1}))
         self.assertEqual(self.calls(), [])
 
     def test_unsafe_cmux_commands_are_no_tools(self):
         names = {t["name"] for t in m.tool_specs(m.load_config())}
-        for bad in ["cmux_send", "cmux_send_key", "cmux_read_screen", "cmux_close", "cmux_browser"]:
+        for bad in ["cmux_send", "cmux_send_key", "cmux_read_screen", "cmux_close", "cmux_browser",
+                    "cmux_pane_focus", "cmux_pane_resize"]:
             self.assertNotIn(bad, names)
         self.assertIn("unknown tool", self.refused("cmux_send", {"text": "rm -rf ~"}))
 
@@ -494,6 +499,32 @@ class PaneTests(Base):
         self.assertFalse([c for c in self.calls() if c["argv"][0] in ("send", "send-key") and "--force" in c["argv"]])
         # No default targets: cmux gets neither the caller's workspace nor its pane.
         self.assertEqual({(c["ws"], c["sf"]) for c in self.calls()}, {(None, None)})
+
+    def test_focus_and_resize_act_on_the_cmux_pane_of_own_panes(self):
+        self.layout(812.1)  # the lead is wide enough: opening resizes nothing
+        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
+        self.assertEqual((p, self.argv("resize-pane")), ("surface:100", []))
+        self.assertEqual(self.call("cmux_pane_focus", {"pane": p}), {"pane": p, "focused": True})
+        self.call("cmux_pane_resize", {"pane": p, "direction": "left"})
+        self.call("cmux_pane_resize", {"pane": p, "direction": "down", "amount": 40})
+        target = ["--workspace", "workspace:1", "--pane", "pane:2"]
+        self.assertEqual(self.argv("focus-pane"), [["focus-pane"] + target])
+        self.assertEqual(self.argv("resize-pane"), [["resize-pane"] + target + ["-L", "--amount", "100"],
+                                                    ["resize-pane"] + target + ["-D", "--amount", "40"]])
+        n = len(self.calls())
+        for args in [{"pane": p, "direction": "sideways"}, {"pane": p},
+                     {"pane": p, "direction": "up", "amount": 0}, {"pane": p, "direction": "up", "amount": 2001},
+                     {"pane": p, "direction": "up", "amount": "5"}]:
+            self.refused("cmux_pane_resize", args)
+        self.assertIn("not a pane this session opened", self.refused("cmux_pane_focus", {"pane": LEAD}))
+        self.assertIn("not a pane this session opened", self.refused("cmux_pane_resize",
+                                                                     {"pane": LEAD, "direction": "right"}))
+        self.assertEqual(len(self.calls()), n)
+        os.environ["CMUX_SURFACE_ID"] = "surface:8"  # another session, same workspace
+        self.assertIn("not a pane this session opened", self.refused("cmux_pane_focus", {"pane": p}))
+        os.environ["CMUX_SURFACE_ID"] = LEAD
+        os.remove(os.path.join(self.t, "panes-layout.json"))  # cmux does not show the pane
+        self.assertIn("does not show surface:100", self.refused("cmux_pane_focus", {"pane": p}))
 
     def test_send_refuses_what_cmux_would_type_as_keys(self):
         p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
