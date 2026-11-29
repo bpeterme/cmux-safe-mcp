@@ -709,7 +709,7 @@ class TipsTests(Base):
         d = self.described()
         self.assertTrue(d["cmux_log"].startswith("Adds one line to the log"))
         self.assertTrue(d["cmux_log"].endswith(" Tip: " + m.TIPS["cmux_log"]))
-        self.assertIn("Tip: Only when the task is done", d["cmux_notify"])
+        self.assertIn("Tip: Once per occasion", d["cmux_notify"])
         self.assertNotIn("Tip:", d["cmux_select"])
         self.assertIn("Tip:", {t["name"]: t["description"] for t in m.tool_specs(None)}["cmux_log"])
 
@@ -724,6 +724,35 @@ class TipsTests(Base):
         self.assertNotIn("Tip:", d["cmux_notify"])
         self.assertTrue(d["cmux_select"].endswith(" Tip: Only when the user asks."))
         self.assertIn("Tip: Keep it current", d["cmux_status"])  # not listed: the shipped tip stays
+
+    def test_hash_belongs_to_the_tip(self):
+        self.tips("""\
+            # comments go on their own line
+            cmux_log = Log merges, e.g. PR #12 ; and pushes
+            """)
+        self.assertTrue(self.described()["cmux_log"].endswith(" Tip: Log merges, e.g. PR #12 ; and pushes"))
+        self.assertEqual(m.load_config()["folder"], os.path.realpath(self.ws))  # other sections keep inline comments
+
+    def initialize(self):
+        p = subprocess.run([sys.executable, SCRIPT], input=json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+            capture_output=True, text=True, timeout=30, env=os.environ)
+        return json.loads(p.stdout)["result"]["instructions"]
+
+    def test_instructions_carry_the_tips_of_the_tools_on_offer(self):
+        # Clients that defer tool descriptions still show the server's instructions.
+        text = self.initialize()
+        self.assertTrue(text.startswith(m.NOTE))
+        self.assertIn("- cmux_log: " + m.TIPS["cmux_log"], text)
+        self.assertNotIn("- cmux_pane_open:", text)  # panes are off: no tip for them
+        self.tips("cmux_notify =\ncmux_log = Log only pushes.\n")
+        text = self.initialize()
+        self.assertIn("- cmux_log: Log only pushes.", text)
+        self.assertNotIn("cmux_notify", text)
+        self.write_config(settings=PANES)
+        self.assertIn("- cmux_pane_open: Close the panes you opened", self.initialize())
+        self.tips("all = off\n")
+        self.assertEqual(self.initialize(), m.NOTE)
 
     def test_all_off_drops_every_tip(self):
         self.tips("all = off\n")

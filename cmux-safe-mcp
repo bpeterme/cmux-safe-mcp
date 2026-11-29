@@ -58,11 +58,14 @@ SOURCE_KEYS = {"repos", "clone"}
 # When to use a tool, added to its description as "Tip: ...". These are habits,
 # not limits: the user's [tips] replace them; the limits stay in the code.
 TIPS = {
-    "cmux_status": "Keep it current while you work; set it to null when you are done or waiting.",
+    "cmux_status": "Keep it current while you work; when you wait for the user, say so (e.g. 'needs input'); "
+                   "set it to null when done.",
     "cmux_progress": "For long tasks with known steps; clear it when done.",
-    "cmux_log": "One line per finished milestone (tests pass, commit pushed, PR opened). No chatter and no "
-                "test lines: only the user can clear the log.",
-    "cmux_notify": "Only when the task is done or you need the user's input; not for progress.",
+    "cmux_log": "One line per finished milestone (tests pass, commit pushed, PR opened). No chatter, no test "
+                "lines, and don't repeat what cmux_status shows: only the user can clear the log.",
+    "cmux_notify": "Once per occasion, and only when the task is done or you need the user's input; not for "
+                   "progress.",
+    "cmux_pane_open": "Close the panes you opened (cmux_pane_close) when their task is done: nobody else can.",
 }
 TIP_MAX = 300
 LIST_FIELDS = ("ref", "title", "custom_color", "description", "current_directory", "pinned", "selected")
@@ -149,7 +152,18 @@ def load_config(path=None):
     return {"folder": os.path.realpath(folder), "allow": allow, "cmux": s.get("cmux", ""),
             "command": command, "sources": sources,
             "commands": {n: c.strip() for n, c in commands.items()}, "max_panes": max_panes,
-            "lead_width": lead_width, "tips": load_tips(dict(cp["tips"]) if cp.has_section("tips") else {})}
+            "lead_width": lead_width, "tips": load_tips(read_tips(path))}
+
+
+def read_tips(path):
+    """The [tips] lines as written: in this section '#' belongs to the tip (e.g.
+    'PR #12'), so comments go on lines of their own."""
+    cp = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+    try:
+        cp.read(path)
+    except configparser.Error as e:
+        raise Refused(f"{tilde(path)} is not valid: {e}")
+    return dict(cp["tips"]) if cp.has_section("tips") else {}
 
 
 def load_tips(lines):
@@ -897,6 +911,14 @@ NOTE = ("cmux tools: the user's terminal app on their Mac. Workspaces are tabs i
         "(when the user allows it).")
 
 
+def instructions(cfg):
+    """NOTE, then the tips in effect for the tools this user has: clients that
+    defer tool descriptions still show the instructions."""
+    tips = cfg["tips"] if cfg else TIPS
+    lines = [f"- {n}: {tips[n]}" for n, *_ in tools_for(cfg) if n in tips]
+    return NOTE + ("\n\nWhen to use them (tips the user can change):\n" + "\n".join(lines) if lines else "")
+
+
 def tools_for(cfg):
     return [t for t in TOOLS if t[0] not in EXTRA_TOOLS or (cfg and EXTRA_TOOLS[t[0]] in cfg["allow"])]
 
@@ -942,7 +964,8 @@ def serve(inp=sys.stdin, out=sys.stdout):
         if method == "initialize":
             reply(mid, result={"protocolVersion": params.get("protocolVersion") or "2025-06-18",
                                "capabilities": {"tools": {}},
-                               "serverInfo": {"name": "cmux-safe-mcp", "version": VERSION}, "instructions": NOTE})
+                               "serverInfo": {"name": "cmux-safe-mcp", "version": VERSION},
+                               "instructions": instructions(cfg)})
         elif method == "ping":
             reply(mid, result={})
         elif method == "tools/list":
@@ -1005,9 +1028,11 @@ Settings: {path}
   worker  = cbox
 
   [tips]                          # optional: when agents should use a tool
-  cmux_log    = Log only commits and pushes.   # replaces the shipped tip
-  cmux_notify =                   # empty: no tip for this tool
-  # all = off                     # no tips at all (then no other lines)
+  # a line replaces the shipped tip; '#' belongs to the tip, comments go on their own line
+  cmux_log    = Log only commits and pushes, e.g. after PR #12.
+  # empty: no tip for this tool
+  cmux_notify =
+  # all = off: no tips at all (then no other lines)
 
   [github]                        # a git host; any name, the first one is tried first
   repos   = my-user/*, my-org/app # owner/name patterns the agent may open

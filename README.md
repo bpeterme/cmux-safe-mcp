@@ -152,13 +152,17 @@ more. To change them, add a `[tips]` section to the settings:
 
 ```ini
 [tips]
-cmux_log    = Log only commits and pushes.   # replaces the shipped tip
-cmux_notify =                                # empty: no tip for this tool
+# a line replaces the shipped tip
+cmux_log    = Log only commits and pushes, e.g. after PR #12.
+# empty: no tip for this tool
+cmux_notify =
 ```
 
 Any tool may get a tip; tools you don't list keep the shipped one. `all = off`
-(alone in the section) turns every tip off. `cmux-safe-mcp check` prints the
-tips agents see.
+(alone in the section) turns every tip off. In `[tips]`, `#` is part of the
+tip: put comments on their own line. Agents get the tips in the server's
+instructions, which they always see, and at the end of each tool's
+description. `cmux-safe-mcp check` prints the tips agents see.
 
 ## Which workspace is "its own"?
 
