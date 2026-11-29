@@ -44,8 +44,8 @@ Checked in `CLI/cmux.swift`, `CLI/CMUXCLI+Paste.swift` and
   work on a pane that is the first (left/top) child of a split, `-L`/`-U` on the
   second, and move that split's divider so the pane grows. Anything else fails
   with `no adjacent border`. The divider stays between 10% and 90%. Checked
-  2026-11-29. That `pixel_frame.y` counts from the top is assumed (cmux's split
-  tree is SwiftUI): see the checklist.
+  2026-11-29. `pixel_frame.y` counts from the top: wider, narrower, taller and
+  shorter all moved by the asked amount on the Mac (2026-11-29).
 - `reorder-workspace` reports success for a pinned workspace but leaves it at
   the top (seen on the Mac 2026-11-29).
 - `read-screen --lines N` returns the last N lines, scrollback included.
