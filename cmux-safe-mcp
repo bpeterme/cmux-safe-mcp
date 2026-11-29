@@ -48,11 +48,26 @@ KEYS = {"enter": "enter", "escape": "escape", "tab": "tab", "up": "up", "down": 
         "ctrl-c": "ctrl-c"}
 READ_LINES_MAX = 200
 PANE_RE = re.compile(r"^pane:\d{1,20}$")
-DIRECTIONS = {"left": "-L", "right": "-R", "up": "-U", "down": "-D"}  # the way the border moves (tmux resize-pane -L/-R/-U/-D)
+SIZES = {"wider": ("width", True), "narrower": ("width", False), "taller": ("height", True),
+         "shorter": ("height", False)}
 RESIZE_MAX = 2000  # points
+BORDER_SLACK = 12  # points: panes this close count as sharing a border (the divider sits between them)
 SOURCE_KEYS = {"repos", "clone"}
 # Fields of cmux's workspace list passed on. Not the others: cmux also reports
 # the latest messages of agents running in each workspace.
+# When to use a tool, added to its description as "Tip: ...". These are habits,
+# not limits: the user's [tips] replace them; the limits stay in the code.
+TIPS = {
+    "cmux_status": "Keep it current while you work; when you wait for the user, say so (e.g. 'needs input'); "
+                   "set it to null when done.",
+    "cmux_progress": "For long tasks with known steps; clear it when done.",
+    "cmux_log": "One line per finished milestone (tests pass, commit pushed, PR opened). No chatter, no test "
+                "lines, and don't repeat what cmux_status shows: only the user can clear the log.",
+    "cmux_notify": "Once per occasion, and only when the task is done or you need the user's input; not for "
+                   "progress.",
+    "cmux_pane_open": "Close the panes you opened (cmux_pane_close) when their task is done: nobody else can.",
+}
+TIP_MAX = 300
 LIST_FIELDS = ("ref", "title", "custom_color", "description", "current_directory", "pinned", "selected")
 
 
@@ -115,7 +130,7 @@ def load_config(path=None):
         raise Refused("allow = panes needs a [commands] section: the commands a pane may run, e.g. worker = cbox")
     sources = []
     for name in cp.sections():
-        if name in ("settings", "commands"):
+        if name in ("settings", "commands", "tips"):
             continue
         src = dict(cp[name])
         if not SOURCE_RE.match(name):
@@ -137,7 +152,38 @@ def load_config(path=None):
     return {"folder": os.path.realpath(folder), "allow": allow, "cmux": s.get("cmux", ""),
             "command": command, "sources": sources,
             "commands": {n: c.strip() for n, c in commands.items()}, "max_panes": max_panes,
-            "lead_width": lead_width}
+            "lead_width": lead_width, "tips": load_tips(read_tips(path))}
+
+
+def read_tips(path):
+    """The [tips] lines as written: in this section '#' belongs to the tip (e.g.
+    'PR #12'), so comments go on lines of their own."""
+    cp = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+    try:
+        cp.read(path)
+    except configparser.Error as e:
+        raise Refused(f"{tilde(path)} is not valid: {e}")
+    return dict(cp["tips"]) if cp.has_section("tips") else {}
+
+
+def load_tips(lines):
+    """The tips in effect: the shipped TIPS, each replaced by the user's line for
+    that tool (an empty line drops it), or none at all with all = off."""
+    off = lines.pop("all", None)
+    if off is not None and off.strip() != "off":
+        raise Refused("[tips] all can only be off (all = off: no tips at all)")
+    if off is not None and lines:
+        raise Refused(f"[tips] all = off turns every tip off: remove it, or remove {', '.join(sorted(lines))}")
+    names = {t[0] for t in TOOLS}
+    for name, line in lines.items():
+        if name not in names:
+            raise Refused(f"[tips] {name} is not a tool (known: all, {', '.join(sorted(names))})")
+        if len(line) > TIP_MAX or any(ord(c) < 32 or ord(c) == 127 for c in line):
+            raise Refused(f"[tips] {name} must be one line of up to {TIP_MAX} characters")
+    if off is not None:
+        return {}
+    tips = dict(TIPS, **{n: line.strip() for n, line in lines.items()})
+    return {n: t for n, t in tips.items() if t}
 
 
 def tilde(path):
@@ -412,6 +458,8 @@ def tool_move(cfg, args):
     w, index = workspace_arg(cfg, args), args.get("index")
     if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= 999:
         raise Refused("index must be a number from 0 (the top of the sidebar) to 999")
+    if any(w in (x.get("ref"), x.get("id")) and x.get("pinned") for x in workspaces(cfg)):
+        raise Refused(f"{w} is pinned: cmux keeps pinned workspaces at the top — unpin it first (cmux_pin)")
     cmux(cfg, ["reorder-workspace", "--workspace", w, "--index", str(index)])
     return {"workspace": w, "index": index}
 
@@ -626,25 +674,21 @@ def fit_layout(cfg, own, surface, mine):
         data = json.loads(cmux(cfg, ["list-panes", "--workspace", own, "--json"]))
         return float(data["container_frame"]["width"]), data["panes"]
 
-    def surfaces(p):
-        return (p.get("surface_refs") or []) + (p.get("surface_ids") or [])
-
-    def fit(p, target, shrink):
+    def fit(p, items, target, shrink):
         delta = int(target - float(p["pixel_frame"]["width"]))
         if abs(delta) < float(p.get("cell_width_points") or 8) or (delta < 0 and not shrink):
             return  # within a column of the target, or wider than asked
-        cmux(cfg, ["resize-pane", "--workspace", own, "--pane", p["ref"], "-R" if delta > 0 else "-L",
-                   "--amount", str(abs(delta))])
+        move_border(cfg, own, items, p, "width", "high", delta > 0, abs(delta))
 
     try:
         total, items = layout()
-        lead = next(p for p in items if surface in surfaces(p))
-        fit(lead, total / 3 if two else total * cfg["lead_width"] / 100, shrink=two)
+        lead = next(p for p in items if surface in pane_surfaces(p))
+        fit(lead, items, total / 3 if two else total * cfg["lead_width"] / 100, shrink=two)
         if two:  # the column right next to the lead
             total, items = layout()
-            near = min((p for p in items if set(surfaces(p)) & set(mine)),
+            near = min((p for p in items if set(pane_surfaces(p)) & set(mine)),
                        key=lambda p: float(p["pixel_frame"]["x"]))
-            fit(near, total / 3, shrink=True)
+            fit(near, items, total / 3, shrink=True)
     except (Refused, ValueError, KeyError, TypeError, StopIteration):
         pass
 
@@ -695,36 +739,99 @@ def tool_pane_read(cfg, args):
                                               "--lines", str(lines)])}
 
 
-def cmux_pane_of(cfg, ref, rec):
+def pane_surfaces(p):
+    return (p.get("surface_refs") or []) + (p.get("surface_ids") or [])
+
+
+def list_panes(cfg, ws):
+    try:
+        items = json.loads(cmux(cfg, ["list-panes", "--workspace", ws, "--json"]))["panes"]
+    except (ValueError, KeyError, TypeError):
+        raise Refused("cmux list-panes gave no pane list")
+    return [p for p in items if isinstance(p, dict) and isinstance(p.get("ref"), str) and PANE_RE.match(p["ref"])]
+
+
+def cmux_pane_of(items, ref):
     """cmux's pane (pane:N) that holds the surface ref: focus-pane and resize-pane
     take panes, the pane tools hand out surfaces."""
-    try:
-        data = json.loads(cmux(cfg, ["list-panes", "--workspace", rec["workspace"], "--json"]))
-        pane = next(p["ref"] for p in data["panes"]
-                    if ref in (p.get("surface_refs") or []) + (p.get("surface_ids") or []))
-    except (ValueError, KeyError, TypeError, StopIteration):
-        pane = None
-    if not isinstance(pane, str) or not PANE_RE.match(pane):
+    pane = next((p for p in items if ref in pane_surfaces(p)), None)
+    if not pane:
         raise Refused(f"cmux list-panes does not show {ref}: is it still open? (see cmux_pane_list)")
     return pane
 
 
+def box(p, axis):
+    """(start, size, cross start, cross size) of a pane along axis, in points; the
+    cross values are None when cmux leaves them out."""
+    f = p.get("pixel_frame") or {}
+    a, b, c, d = ("x", "width", "y", "height") if axis == "width" else ("y", "height", "x", "width")
+    c0, c1 = f.get(c), f.get(d)
+    return float(f[a]), float(f[b]), (None if c0 is None else float(c0)), (None if c1 is None else float(c1))
+
+
+def move_border(cfg, ws, items, p, axis, side, grow, amount, allowed=None):
+    """Moves the border of pane p on side ("low" = left/top, "high" = right/bottom)
+    by amount points so that p grows or shrinks. cmux only grows the pane it
+    names (resize-pane -L/-U on a pane right of or below a divider, -R/-D on one
+    left of or above it), so to shrink p this grows the pane across that border.
+    allowed: the surfaces every pane along that border must hold one of (they all
+    change size), or None for any."""
+    back, fwd = ("-L", "-R") if axis == "width" else ("-U", "-D")
+    start, size, c0, c1 = box(p, axis)
+    edge = start if side == "low" else start + size
+    framed = [q for q in items if q.get("pixel_frame") and q is not p]
+    along = [q for q in framed if min(abs(box(q, axis)[0] - edge), abs(sum(box(q, axis)[:2]) - edge)) <= BORDER_SLACK]
+    if allowed is not None and any(not set(pane_surfaces(q)) & set(allowed) for q in along):
+        raise Refused("a pane along that border is not this session's: its size can't change")
+    if grow:
+        target, flag = p, (back if side == "low" else fwd)
+    else:
+        def across(q):
+            qs, qn, q0, q1 = box(q, axis)
+            near = abs((qs + qn if side == "low" else qs) - edge) <= BORDER_SLACK
+            return near and (c0 is None or q0 is None or min(c0 + c1, q0 + q1) - max(c0, q0) > 0)
+
+        target = next((q for q in framed if across(q)), None)
+        if not target:
+            raise Refused("there is no pane on that side to give the space to")
+        flag = fwd if side == "low" else back
+    cmux(cfg, ["resize-pane", "--workspace", ws, "--pane", target["ref"], flag, "--amount", str(amount)])
+
+
 def tool_pane_focus(cfg, args):
     ref, rec = owned_pane(cfg, args)
-    cmux(cfg, ["focus-pane", "--workspace", rec["workspace"], "--pane", cmux_pane_of(cfg, ref, rec)])
+    pane = cmux_pane_of(list_panes(cfg, rec["workspace"]), ref)
+    cmux(cfg, ["focus-pane", "--workspace", rec["workspace"], "--pane", pane["ref"]])
     return {"pane": ref, "focused": True}
 
 
 def tool_pane_resize(cfg, args):
     ref, rec = owned_pane(cfg, args)
-    direction, amount = args.get("direction"), args.get("amount", 100)
-    if direction not in DIRECTIONS:
-        raise Refused(f"direction must be one of: {', '.join(DIRECTIONS)}")
+    size, amount = args.get("size"), args.get("amount", 100)
+    if size not in SIZES:
+        raise Refused(f"size must be one of: {', '.join(SIZES)}")
     if isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= RESIZE_MAX:
         raise Refused(f"amount must be a number of points from 1 to {RESIZE_MAX}")
-    cmux(cfg, ["resize-pane", "--workspace", rec["workspace"], "--pane", cmux_pane_of(cfg, ref, rec),
-               DIRECTIONS[direction], "--amount", str(amount)])
-    return {"pane": ref, "direction": direction, "amount": amount}
+    axis, grow = SIZES[size]
+    ws = rec["workspace"]
+    items = list_panes(cfg, ws)
+    pane = cmux_pane_of(items, ref)
+    framed = [q for q in items if q.get("pixel_frame")]
+    if not pane.get("pixel_frame") or not framed:
+        raise Refused("cmux list-panes gave no pane sizes")
+    start, length, _, _ = box(pane, axis)
+    low = start - min(box(q, axis)[0] for q in framed) > BORDER_SLACK
+    high = max(sum(box(q, axis)[:2]) for q in framed) - (start + length) > BORDER_SLACK
+    if not (low or high):
+        raise Refused(f"the pane fills the window's {axis}: there is no border to move")
+    # This session's panes and its own may give or take the space; nobody else's.
+    mine = [r for r, x in load_panes().items() if x.get("owner") == rec.get("owner")] + [rec.get("owner")]
+    move_border(cfg, ws, items, pane, axis, "low" if low else "high", grow, amount, allowed=mine)
+    try:
+        now = round(box(cmux_pane_of(list_panes(cfg, ws), ref), axis)[1])
+    except (Refused, KeyError, TypeError, ValueError):
+        now = None
+    return {"pane": ref, "size": size, "amount": amount, axis: now}
 
 
 def tool_pane_close(cfg, args):
@@ -754,7 +861,8 @@ TOOLS = [
          "source": {"type": "string", "description": "a git host from the user's settings, e.g. github or gitlab "
                     "(default: the first that has the repo)"}}, ["repo"]),
     ("cmux_select", tool_select, "Switches cmux to a workspace.", WS, ["workspace"]),
-    ("cmux_move", tool_move, "Moves a workspace to a place in the sidebar; 0 is the top.",
+    ("cmux_move", tool_move, "Moves a workspace to a place in the sidebar; 0 is the top. "
+     "Pinned workspaces stay at the top: unpin them first.",
      dict(WS, index={"type": "integer"}), ["workspace", "index"]),
     ("cmux_rename", tool_rename, "Renames a workspace.", dict(WS, title={"type": "string"}), ["workspace", "title"]),
     ("cmux_color", tool_color, "Sets a workspace's color, or clears it with color null.",
@@ -786,11 +894,13 @@ TOOLS = [
     ("cmux_pane_read", tool_pane_read, "The last lines on the screen of a pane this session opened.",
      dict(PANE, lines={"type": "integer", "description": f"1 to {READ_LINES_MAX}, default 50"}), ["pane"]),
     ("cmux_pane_focus", tool_pane_focus, "Puts the keyboard focus on a pane this session opened.", PANE, ["pane"]),
-    ("cmux_pane_resize", tool_pane_resize, "Resizes a pane this session opened by moving its border in "
-     "direction, as tmux resize-pane does; the pane next to it gives or takes the space.",
-     dict(PANE, direction={"type": "string", "enum": list(DIRECTIONS)},
+    ("cmux_pane_resize", tool_pane_resize, "Makes a pane this session opened wider, narrower, taller or "
+     "shorter by moving its left (or top) border, or its right (or bottom) one when it has no other; the pane "
+     "across that border, this session's own or another it opened, gives or takes the space. "
+     "Returns the new width or height.",
+     dict(PANE, size={"type": "string", "enum": list(SIZES)},
           amount={"type": "integer", "description": f"points, 1 to {RESIZE_MAX}, default 100"}),
-     ["pane", "direction"]),
+     ["pane", "size"]),
     ("cmux_pane_close", tool_pane_close, "Closes a pane this session opened and ends what runs in it.", PANE, ["pane"]),
 ]
 EXTRA_TOOLS = {"cmux_close": "close", "cmux_pane_open": "panes", "cmux_pane_list": "panes",
@@ -801,12 +911,21 @@ NOTE = ("cmux tools: the user's terminal app on their Mac. Workspaces are tabs i
         "(when the user allows it).")
 
 
+def instructions(cfg):
+    """NOTE, then the tips in effect for the tools this user has: clients that
+    defer tool descriptions still show the instructions."""
+    tips = cfg["tips"] if cfg else TIPS
+    lines = [f"- {n}: {tips[n]}" for n, *_ in tools_for(cfg) if n in tips]
+    return NOTE + ("\n\nWhen to use them (tips the user can change):\n" + "\n".join(lines) if lines else "")
+
+
 def tools_for(cfg):
     return [t for t in TOOLS if t[0] not in EXTRA_TOOLS or (cfg and EXTRA_TOOLS[t[0]] in cfg["allow"])]
 
 
 def tool_specs(cfg):
-    return [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req,
+    tips = cfg["tips"] if cfg else TIPS
+    return [{"name": n, "description": d + (f" Tip: {tips[n]}" if n in tips else ""), "inputSchema": {"type": "object", "properties": props, "required": req,
                                                           "additionalProperties": False}}
             for n, _, d, props, req in tools_for(cfg)]
 
@@ -845,7 +964,8 @@ def serve(inp=sys.stdin, out=sys.stdout):
         if method == "initialize":
             reply(mid, result={"protocolVersion": params.get("protocolVersion") or "2025-06-18",
                                "capabilities": {"tools": {}},
-                               "serverInfo": {"name": "cmux-safe-mcp", "version": VERSION}, "instructions": NOTE})
+                               "serverInfo": {"name": "cmux-safe-mcp", "version": VERSION},
+                               "instructions": instructions(cfg)})
         elif method == "ping":
             reply(mid, result={})
         elif method == "tools/list":
@@ -882,6 +1002,11 @@ def check():
     if "panes" in cfg["allow"]:
         print(f"  panes: up to {cfg['max_panes']}, this pane keeps {cfg['lead_width']}% of the width, commands: "
               + ", ".join(f"{n} = {c}" for n, c in sorted(cfg["commands"].items())))
+    tips = {n: t for n, t in cfg["tips"].items() if n in {x[0] for x in tools_for(cfg)}}
+    print("  tips: " + ("none ([tips] all = off)" if not cfg["tips"] else
+                        "what agents see; change them in [tips]" if tips else "none for these tools"))
+    for n, t in sorted(tips.items()):
+        print(f"    {n}: {t}")
     if os.environ.get("CMUX_WORKSPACE_ID"):
         print("ℹ  This terminal is inside cmux, which cmux lets in anyway. A background process (like\n"
               "   cbox's relay) may not be: check from another terminal app too.")
@@ -901,6 +1026,13 @@ Settings: {path}
 
   [commands]                      # allow = panes: what a pane may run, by name
   worker  = cbox
+
+  [tips]                          # optional: when agents should use a tool
+  # a line replaces the shipped tip; '#' belongs to the tip, comments go on their own line
+  cmux_log    = Log only commits and pushes, e.g. after PR #12.
+  # empty: no tip for this tool
+  cmux_notify =
+  # all = off: no tips at all (then no other lines)
 
   [github]                        # a git host; any name, the first one is tried first
   repos   = my-user/*, my-org/app # owner/name patterns the agent may open

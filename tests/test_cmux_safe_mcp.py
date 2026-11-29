@@ -269,7 +269,7 @@ class WorkspaceToolTests(Base):
         self.call("cmux_pin", {"workspace": "workspace:2", "pinned": True})
         self.call("cmux_move", {"workspace": "workspace:2", "index": 0})
         w = ["--workspace", "workspace:2"]
-        self.assertEqual([c["argv"] for c in self.calls()], [
+        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] != "list-workspaces"], [
             ["select-workspace"] + w,
             ["workspace-action", "--action", "rename", "--title", "New name"] + w,
             ["workspace-action", "--action", "set-color", "--color", "Navy"] + w,
@@ -278,6 +278,15 @@ class WorkspaceToolTests(Base):
             ["workspace-action", "--action", "clear-description"] + w,
             ["workspace-action", "--action", "pin"] + w,
             ["reorder-workspace"] + w + ["--index", "0"]])
+
+    def test_move_refuses_pinned_workspaces(self):
+        self.set_list([workspace("workspace:1", "Project A", "/somewhere/a", wid=OWN_ID, pinned=True),
+                       workspace("workspace:2", "Project B", "/somewhere/b")])
+        self.assertIn("unpin it first", self.refused("cmux_move", {"workspace": "workspace:1", "index": 2}))
+        self.assertIn("unpin it first", self.refused("cmux_move", {"workspace": OWN_ID, "index": 2}))
+        self.assertFalse([c for c in self.calls() if c["argv"][0] == "reorder-workspace"])
+        self.call("cmux_move", {"workspace": "workspace:2", "index": 0})
+        self.assertEqual(self.calls()[-1]["argv"], ["reorder-workspace", "--workspace", "workspace:2", "--index", "0"])
 
     def test_arguments_are_checked(self):
         for args in [{"workspace": "2"}, {"workspace": "workspace:2; ls"}, {"workspace": "--window"},
@@ -455,8 +464,9 @@ class PaneTests(Base):
         self.assertEqual(self.argv("resize-pane"), [])  # one column: the lead is wide enough
         self.assertEqual(self.call("cmux_pane_open", {"command": "worker"})["pane"], "surface:104")
         # A third of 1353.55 is 451.2: the lead gives 360 points, the column next to it gets 181.
+        # cmux only grows the pane it names: the lead shrinks by growing the pane across its border.
         self.assertEqual(self.argv("resize-pane"), [
-            ["resize-pane", "--workspace", "workspace:1", "--pane", "pane:1", "-L", "--amount", "360"],
+            ["resize-pane", "--workspace", "workspace:1", "--pane", "pane:6", "-L", "--amount", "360"],
             ["resize-pane", "--workspace", "workspace:1", "--pane", "pane:6", "-R", "--amount", "181"]])
 
     def test_list_names_the_commands(self):
@@ -500,31 +510,66 @@ class PaneTests(Base):
         # No default targets: cmux gets neither the caller's workspace nor its pane.
         self.assertEqual({(c["ws"], c["sf"]) for c in self.calls()}, {(None, None)})
 
-    def test_focus_and_resize_act_on_the_cmux_pane_of_own_panes(self):
-        self.layout(812.1)  # the lead is wide enough: opening resizes nothing
+    def column_layout(self, top="surface:100", bottom="surface:101"):
+        """The lead on the left, full height; two panes stacked right of it."""
+        with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
+            json.dump({"container_frame": {"width": 1353.55, "height": 1052}, "panes": [
+                {"ref": "pane:1", "surface_refs": [LEAD], "pixel_frame": {"x": 0, "y": 0, "width": 812.1, "height": 1052}},
+                {"ref": "pane:2", "surface_refs": [top], "pixel_frame": {"x": 813.1, "y": 0, "width": 540.4, "height": 525}},
+                {"ref": "pane:4", "surface_refs": [bottom], "pixel_frame": {"x": 813.1, "y": 526, "width": 540.4, "height": 526}},
+                {"ref": "pane:9", "dock_scope": "global", "surface_refs": []}]}, f)
+
+    def test_focus_acts_on_the_cmux_pane_of_own_panes(self):
+        self.column_layout()
         p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-        self.assertEqual((p, self.argv("resize-pane")), ("surface:100", []))
         self.assertEqual(self.call("cmux_pane_focus", {"pane": p}), {"pane": p, "focused": True})
-        self.call("cmux_pane_resize", {"pane": p, "direction": "left"})
-        self.call("cmux_pane_resize", {"pane": p, "direction": "down", "amount": 40})
-        target = ["--workspace", "workspace:1", "--pane", "pane:2"]
-        self.assertEqual(self.argv("focus-pane"), [["focus-pane"] + target])
-        self.assertEqual(self.argv("resize-pane"), [["resize-pane"] + target + ["-L", "--amount", "100"],
-                                                    ["resize-pane"] + target + ["-D", "--amount", "40"]])
-        n = len(self.calls())
-        for args in [{"pane": p, "direction": "sideways"}, {"pane": p},
-                     {"pane": p, "direction": "up", "amount": 0}, {"pane": p, "direction": "up", "amount": 2001},
-                     {"pane": p, "direction": "up", "amount": "5"}]:
-            self.refused("cmux_pane_resize", args)
+        self.assertEqual(self.argv("focus-pane"), [["focus-pane", "--workspace", "workspace:1", "--pane", "pane:2"]])
         self.assertIn("not a pane this session opened", self.refused("cmux_pane_focus", {"pane": LEAD}))
-        self.assertIn("not a pane this session opened", self.refused("cmux_pane_resize",
-                                                                     {"pane": LEAD, "direction": "right"}))
-        self.assertEqual(len(self.calls()), n)
         os.environ["CMUX_SURFACE_ID"] = "surface:8"  # another session, same workspace
         self.assertIn("not a pane this session opened", self.refused("cmux_pane_focus", {"pane": p}))
         os.environ["CMUX_SURFACE_ID"] = LEAD
-        os.remove(os.path.join(self.t, "panes-layout.json"))  # cmux does not show the pane
+        os.remove(os.path.join(self.t, "panes-layout.json"))
+        self.assertIn("no pane list", self.refused("cmux_pane_focus", {"pane": p}))
+        self.column_layout(top="surface:55")  # cmux does not show the pane
         self.assertIn("does not show surface:100", self.refused("cmux_pane_focus", {"pane": p}))
+
+    # cmux only grows the pane it names: -L/-U on a pane right of or below a divider,
+    # -R/-D on one left of or above it. Shrinking grows the pane across the border.
+    def test_resize_grows_or_shrinks_through_the_border_cmux_can_move(self):
+        self.column_layout()
+        top, bottom = (self.call("cmux_pane_open", {"command": "worker"})["pane"] for _ in range(2))
+        self.assertEqual((top, bottom), ("surface:100", "surface:101"))
+        n = len(self.argv("resize-pane"))
+        out = self.call("cmux_pane_resize", {"pane": top, "size": "wider"})
+        self.assertEqual(out, {"pane": top, "size": "wider", "amount": 100, "width": 540})
+        for pane, size in [(top, "narrower"), (top, "taller"), (top, "shorter"), (bottom, "shorter"),
+                           (bottom, "taller")]:
+            self.call("cmux_pane_resize", {"pane": pane, "size": size, "amount": 40})
+        ws = ["resize-pane", "--workspace", "workspace:1", "--pane"]
+        self.assertEqual(self.argv("resize-pane")[n:], [
+            ws + ["pane:2", "-L", "--amount", "100"],  # wider: its left border moves left
+            ws + ["pane:1", "-R", "--amount", "40"],   # narrower: the lead grows to the right
+            ws + ["pane:2", "-D", "--amount", "40"],   # taller: no top border, so the bottom one moves down
+            ws + ["pane:4", "-U", "--amount", "40"],   # shorter: the pane below grows up
+            ws + ["pane:2", "-D", "--amount", "40"],   # the lower pane shorter: the one above grows down
+            ws + ["pane:4", "-U", "--amount", "40"]])  # the lower pane taller: its top border moves up
+
+    def test_resize_never_gives_space_to_others(self):
+        self.column_layout(bottom="surface:555")  # the pane below is another session's
+        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
+        n = len(self.argv("resize-pane"))
+        for size in ("shorter", "taller"):  # the border between them moves either way
+            self.assertIn("not this session's", self.refused("cmux_pane_resize", {"pane": p, "size": size}))
+        for args in [{"pane": p, "size": "sideways"}, {"pane": p}, {"pane": p, "size": "wider", "amount": 0},
+                     {"pane": p, "size": "wider", "amount": 2001}, {"pane": p, "size": "wider", "amount": "5"},
+                     {"pane": p, "direction": "left"}]:
+            self.refused("cmux_pane_resize", args)
+        self.assertIn("not a pane this session opened", self.refused("cmux_pane_resize", {"pane": LEAD, "size": "wider"}))
+        with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
+            json.dump({"panes": [{"ref": "pane:2", "surface_refs": [p],
+                                  "pixel_frame": {"x": 0, "y": 0, "width": 900, "height": 700}}]}, f)
+        self.assertIn("no border to move", self.refused("cmux_pane_resize", {"pane": p, "size": "wider"}))
+        self.assertEqual(len(self.argv("resize-pane")), n)
 
     def test_send_refuses_what_cmux_would_type_as_keys(self):
         p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
@@ -650,6 +695,93 @@ class ProtocolTests(Base):
                            env=os.environ)
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assertIn("cmux answers: 2 workspaces", p.stdout)
+
+
+class TipsTests(Base):
+    def tips(self, text):
+        with open(os.environ["CMUX_SAFE_MCP_CONFIG"], "a") as f:
+            f.write("\n[tips]\n" + textwrap.dedent(text))
+
+    def described(self):
+        return {t["name"]: t["description"] for t in m.tool_specs(m.load_config())}
+
+    def test_shipped_tips_follow_the_fixed_description(self):
+        d = self.described()
+        self.assertTrue(d["cmux_log"].startswith("Adds one line to the log"))
+        self.assertTrue(d["cmux_log"].endswith(" Tip: " + m.TIPS["cmux_log"]))
+        self.assertIn("Tip: Once per occasion", d["cmux_notify"])
+        self.assertNotIn("Tip:", d["cmux_select"])
+        self.assertIn("Tip:", {t["name"]: t["description"] for t in m.tool_specs(None)}["cmux_log"])
+
+    def test_user_lines_replace_or_drop_a_tip(self):
+        self.tips("""\
+            cmux_log    = Log only commits and pushes.
+            cmux_notify =
+            cmux_select = Only when the user asks.
+            """)
+        d = self.described()
+        self.assertTrue(d["cmux_log"].endswith(" Tip: Log only commits and pushes."))
+        self.assertNotIn("Tip:", d["cmux_notify"])
+        self.assertTrue(d["cmux_select"].endswith(" Tip: Only when the user asks."))
+        self.assertIn("Tip: Keep it current", d["cmux_status"])  # not listed: the shipped tip stays
+
+    def test_hash_belongs_to_the_tip(self):
+        self.tips("""\
+            # comments go on their own line
+            cmux_log = Log merges, e.g. PR #12 ; and pushes
+            """)
+        self.assertTrue(self.described()["cmux_log"].endswith(" Tip: Log merges, e.g. PR #12 ; and pushes"))
+        self.assertEqual(m.load_config()["folder"], os.path.realpath(self.ws))  # other sections keep inline comments
+
+    def initialize(self):
+        p = subprocess.run([sys.executable, SCRIPT], input=json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+            capture_output=True, text=True, timeout=30, env=os.environ)
+        return json.loads(p.stdout)["result"]["instructions"]
+
+    def test_instructions_carry_the_tips_of_the_tools_on_offer(self):
+        # Clients that defer tool descriptions still show the server's instructions.
+        text = self.initialize()
+        self.assertTrue(text.startswith(m.NOTE))
+        self.assertIn("- cmux_log: " + m.TIPS["cmux_log"], text)
+        self.assertNotIn("- cmux_pane_open:", text)  # panes are off: no tip for them
+        self.tips("cmux_notify =\ncmux_log = Log only pushes.\n")
+        text = self.initialize()
+        self.assertIn("- cmux_log: Log only pushes.", text)
+        self.assertNotIn("cmux_notify", text)
+        self.write_config(settings=PANES)
+        self.assertIn("- cmux_pane_open: Close the panes you opened", self.initialize())
+        self.tips("all = off\n")
+        self.assertEqual(self.initialize(), m.NOTE)
+
+    def test_all_off_drops_every_tip(self):
+        self.tips("all = off\n")
+        self.assertFalse([n for n, d in self.described().items() if "Tip:" in d])
+
+    def test_tip_problems_name_the_line_to_fix(self):
+        for text, msg in [("all = on\n", "all can only be off"),
+                          ("all = off\ncmux_log = x\n", "remove it, or remove cmux_log"),
+                          ("cmux_typo = x\n", "cmux_typo is not a tool"),
+                          ("cmux_log = " + "x" * 301 + "\n", "one line of up to 300"),
+                          ("cmux_log = first\n  second\n", "one line of up to 300")]:
+            self.write_config()
+            self.tips(text)
+            with self.assertRaises(m.Refused) as cm:
+                m.load_config()
+            self.assertIn(msg, str(cm.exception), text)
+
+    def test_check_shows_the_tips_agents_see(self):
+        self.tips("cmux_notify =\n")
+        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+                           env=os.environ)
+        self.assertIn("tips: what agents see", p.stdout)
+        self.assertIn("    cmux_log: " + m.TIPS["cmux_log"], p.stdout)
+        self.assertNotIn("cmux_notify:", p.stdout)
+        self.write_config()
+        self.tips("all = off\n")
+        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+                           env=os.environ)
+        self.assertIn("tips: none ([tips] all = off)", p.stdout)
 
 
 class VersionTests(Base):
