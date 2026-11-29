@@ -28,13 +28,13 @@ workspace ref, a title, a color.
 | `cmux_list` | All workspaces: ref, title, color, description, folder, pinned, selected; `this_session` marks the agent's own |
 | `cmux_open` | Opens a repo in a new workspace named after it, colored, in `~/Workspace/<name>`. Clones it first when missing |
 | `cmux_select` | Switches to a workspace |
-| `cmux_rename`, `cmux_color`, `cmux_describe`, `cmux_pin`, `cmux_move` | Labels and arranges workspaces; `cmux_move` puts one at a place in the sidebar |
+| `cmux_rename`, `cmux_color`, `cmux_describe`, `cmux_pin`, `cmux_move` | Labels and arranges workspaces; `cmux_move` puts one at a place in the sidebar (not pinned ones: they stay at the top) |
 | `cmux_notify` | Shows you a notification ("tests pass", "needs your input") |
 | `cmux_status`, `cmux_progress`, `cmux_log` | A short status, a progress bar or a log line in the agent's own sidebar entry |
 | `cmux_close` | Closes a workspace. **Off** unless your settings say `allow = close`; never the agent's own |
 | `cmux_pane_open`, `cmux_pane_list` | Opens a pane that runs a command you named in `[commands]`: the first right of the agent's own, more stacked in that column (up to 4), then a second column of up to 4. The agent's pane keeps its full height and `lead_width` percent of the width; with two columns, it and each column get a third; lists the panes it opened and the command names. **Off** unless `allow = panes` |
 | `cmux_pane_send`, `cmux_pane_key`, `cmux_pane_read`, `cmux_pane_close` | Types a line, presses a key (Enter, Escape, Tab, Up, Down, Ctrl-C), reads the screen, closes — only in panes this session opened |
-| `cmux_pane_focus`, `cmux_pane_resize` | Puts the keyboard focus on a pane, or moves its border — only panes this session opened |
+| `cmux_pane_focus`, `cmux_pane_resize` | Puts the keyboard focus on a pane, or makes it wider, narrower, taller or shorter — only panes this session opened; the agent's own pane may give or take the space, no other session's |
 
 **Never offered:** typing, keys or reading in any terminal the agent did not
 open itself (its own included), pasting, running a command of its choice (new
