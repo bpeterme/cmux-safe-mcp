@@ -55,6 +55,16 @@ BORDER_SLACK = 12  # points: panes this close count as sharing a border (the div
 SOURCE_KEYS = {"repos", "clone"}
 # Fields of cmux's workspace list passed on. Not the others: cmux also reports
 # the latest messages of agents running in each workspace.
+# When to use a tool, added to its description as "Tip: ...". These are habits,
+# not limits: the user's [tips] replace them; the limits stay in the code.
+TIPS = {
+    "cmux_status": "Keep it current while you work; set it to null when you are done or waiting.",
+    "cmux_progress": "For long tasks with known steps; clear it when done.",
+    "cmux_log": "One line per finished milestone (tests pass, commit pushed, PR opened). No chatter and no "
+                "test lines: only the user can clear the log.",
+    "cmux_notify": "Only when the task is done or you need the user's input; not for progress.",
+}
+TIP_MAX = 300
 LIST_FIELDS = ("ref", "title", "custom_color", "description", "current_directory", "pinned", "selected")
 
 
@@ -117,7 +127,7 @@ def load_config(path=None):
         raise Refused("allow = panes needs a [commands] section: the commands a pane may run, e.g. worker = cbox")
     sources = []
     for name in cp.sections():
-        if name in ("settings", "commands"):
+        if name in ("settings", "commands", "tips"):
             continue
         src = dict(cp[name])
         if not SOURCE_RE.match(name):
@@ -139,7 +149,27 @@ def load_config(path=None):
     return {"folder": os.path.realpath(folder), "allow": allow, "cmux": s.get("cmux", ""),
             "command": command, "sources": sources,
             "commands": {n: c.strip() for n, c in commands.items()}, "max_panes": max_panes,
-            "lead_width": lead_width}
+            "lead_width": lead_width, "tips": load_tips(dict(cp["tips"]) if cp.has_section("tips") else {})}
+
+
+def load_tips(lines):
+    """The tips in effect: the shipped TIPS, each replaced by the user's line for
+    that tool (an empty line drops it), or none at all with all = off."""
+    off = lines.pop("all", None)
+    if off is not None and off.strip() != "off":
+        raise Refused("[tips] all can only be off (all = off: no tips at all)")
+    if off is not None and lines:
+        raise Refused(f"[tips] all = off turns every tip off: remove it, or remove {', '.join(sorted(lines))}")
+    names = {t[0] for t in TOOLS}
+    for name, line in lines.items():
+        if name not in names:
+            raise Refused(f"[tips] {name} is not a tool (known: all, {', '.join(sorted(names))})")
+        if len(line) > TIP_MAX or any(ord(c) < 32 or ord(c) == 127 for c in line):
+            raise Refused(f"[tips] {name} must be one line of up to {TIP_MAX} characters")
+    if off is not None:
+        return {}
+    tips = dict(TIPS, **{n: line.strip() for n, line in lines.items()})
+    return {n: t for n, t in tips.items() if t}
 
 
 def tilde(path):
@@ -872,7 +902,8 @@ def tools_for(cfg):
 
 
 def tool_specs(cfg):
-    return [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req,
+    tips = cfg["tips"] if cfg else TIPS
+    return [{"name": n, "description": d + (f" Tip: {tips[n]}" if n in tips else ""), "inputSchema": {"type": "object", "properties": props, "required": req,
                                                           "additionalProperties": False}}
             for n, _, d, props, req in tools_for(cfg)]
 
@@ -948,6 +979,11 @@ def check():
     if "panes" in cfg["allow"]:
         print(f"  panes: up to {cfg['max_panes']}, this pane keeps {cfg['lead_width']}% of the width, commands: "
               + ", ".join(f"{n} = {c}" for n, c in sorted(cfg["commands"].items())))
+    tips = {n: t for n, t in cfg["tips"].items() if n in {x[0] for x in tools_for(cfg)}}
+    print("  tips: " + ("none ([tips] all = off)" if not cfg["tips"] else
+                        "what agents see; change them in [tips]" if tips else "none for these tools"))
+    for n, t in sorted(tips.items()):
+        print(f"    {n}: {t}")
     if os.environ.get("CMUX_WORKSPACE_ID"):
         print("ℹ  This terminal is inside cmux, which cmux lets in anyway. A background process (like\n"
               "   cbox's relay) may not be: check from another terminal app too.")
@@ -967,6 +1003,11 @@ Settings: {path}
 
   [commands]                      # allow = panes: what a pane may run, by name
   worker  = cbox
+
+  [tips]                          # optional: when agents should use a tool
+  cmux_log    = Log only commits and pushes.   # replaces the shipped tip
+  cmux_notify =                   # empty: no tip for this tool
+  # all = off                     # no tips at all (then no other lines)
 
   [github]                        # a git host; any name, the first one is tried first
   repos   = my-user/*, my-org/app # owner/name patterns the agent may open

@@ -143,6 +143,23 @@ cmux-safe-mcp check
   cbox starts it on the Mac when the agent connects; the container only gets
   the tools.
 
+## Tips: when agents use a tool
+
+Some tools come with a tip that tells agents *when* to use them, e.g. that
+`cmux_log` is for finished milestones, not chatter. The tip is added to the
+tool's description. Tips are habits, not limits: they never let an agent do
+more. To change them, add a `[tips]` section to the settings:
+
+```ini
+[tips]
+cmux_log    = Log only commits and pushes.   # replaces the shipped tip
+cmux_notify =                                # empty: no tip for this tool
+```
+
+Any tool may get a tip; tools you don't list keep the shipped one. `all = off`
+(alone in the section) turns every tip off. `cmux-safe-mcp check` prints the
+tips agents see.
+
 ## Which workspace is "its own"?
 
 cmux sets `CMUX_WORKSPACE_ID` and `CMUX_SURFACE_ID` in its terminals. An agent

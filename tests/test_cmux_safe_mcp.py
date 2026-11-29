@@ -697,6 +697,64 @@ class ProtocolTests(Base):
         self.assertIn("cmux answers: 2 workspaces", p.stdout)
 
 
+class TipsTests(Base):
+    def tips(self, text):
+        with open(os.environ["CMUX_SAFE_MCP_CONFIG"], "a") as f:
+            f.write("\n[tips]\n" + textwrap.dedent(text))
+
+    def described(self):
+        return {t["name"]: t["description"] for t in m.tool_specs(m.load_config())}
+
+    def test_shipped_tips_follow_the_fixed_description(self):
+        d = self.described()
+        self.assertTrue(d["cmux_log"].startswith("Adds one line to the log"))
+        self.assertTrue(d["cmux_log"].endswith(" Tip: " + m.TIPS["cmux_log"]))
+        self.assertIn("Tip: Only when the task is done", d["cmux_notify"])
+        self.assertNotIn("Tip:", d["cmux_select"])
+        self.assertIn("Tip:", {t["name"]: t["description"] for t in m.tool_specs(None)}["cmux_log"])
+
+    def test_user_lines_replace_or_drop_a_tip(self):
+        self.tips("""\
+            cmux_log    = Log only commits and pushes.
+            cmux_notify =
+            cmux_select = Only when the user asks.
+            """)
+        d = self.described()
+        self.assertTrue(d["cmux_log"].endswith(" Tip: Log only commits and pushes."))
+        self.assertNotIn("Tip:", d["cmux_notify"])
+        self.assertTrue(d["cmux_select"].endswith(" Tip: Only when the user asks."))
+        self.assertIn("Tip: Keep it current", d["cmux_status"])  # not listed: the shipped tip stays
+
+    def test_all_off_drops_every_tip(self):
+        self.tips("all = off\n")
+        self.assertFalse([n for n, d in self.described().items() if "Tip:" in d])
+
+    def test_tip_problems_name_the_line_to_fix(self):
+        for text, msg in [("all = on\n", "all can only be off"),
+                          ("all = off\ncmux_log = x\n", "remove it, or remove cmux_log"),
+                          ("cmux_typo = x\n", "cmux_typo is not a tool"),
+                          ("cmux_log = " + "x" * 301 + "\n", "one line of up to 300"),
+                          ("cmux_log = first\n  second\n", "one line of up to 300")]:
+            self.write_config()
+            self.tips(text)
+            with self.assertRaises(m.Refused) as cm:
+                m.load_config()
+            self.assertIn(msg, str(cm.exception), text)
+
+    def test_check_shows_the_tips_agents_see(self):
+        self.tips("cmux_notify =\n")
+        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+                           env=os.environ)
+        self.assertIn("tips: what agents see", p.stdout)
+        self.assertIn("    cmux_log: " + m.TIPS["cmux_log"], p.stdout)
+        self.assertNotIn("cmux_notify:", p.stdout)
+        self.write_config()
+        self.tips("all = off\n")
+        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+                           env=os.environ)
+        self.assertIn("tips: none ([tips] all = off)", p.stdout)
+
+
 class VersionTests(Base):
     # The Homebrew formula replaces this exact text; a source without it fails `brew install`.
     PLACEHOLDER = 'VERSION = "dev"'
