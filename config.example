@@ -4,12 +4,18 @@
 [settings]
 folder  = ~/Workspace            # where repos go (default: ~/Workspace)
 # command = cbox                 # run in each workspace cmux_open opens (e.g. cbox, claude)
-# allow   = close panes          # close: offer cmux_close (never the agent's own workspace)
-#                                # panes: open panes running a [commands] entry, drive only those
-# max_panes = 4                  # panes open at once on this Mac (allow = panes)
+# level   = arrange              # how far the agent may go, each level adding to the one before:
+#                                #   signal:  only its own sidebar entry (notify, status, progress, log)
+#                                #   arrange: + list, open, rename, color, pin, move workspaces (default)
+#                                #   show:    + show you files and diffs from its own folder
+#                                #   team:    + open panes running a [commands] entry, drive only those
+#                                #   trust:   + the groups in trust = (cmux-safe-mcp check lists the risks)
+# trust   = screens              # level = trust: screens, messages, urls, history, activity
+# allow   = close                # offer cmux_close (never the agent's own workspace)
+# max_panes = 4                  # panes open at once on this Mac (level = team)
 # cmux    = /path/to/cmux        # when cmux is not on the PATH
 
-# allow = panes: what a pane may run, by name. The agent picks a name, never a command.
+# level = team: what a pane may run, by name. The agent picks a name, never a command.
 # [commands]
 # worker = cbox
 

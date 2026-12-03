@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """cmux-safe-mcp — an MCP server with only the safe parts of cmux.
 
-Lets an agent you don't want at your keyboard work with cmux: list workspaces,
-open a repo in a new workspace (cloned when missing), switch to, rename, color,
-describe, pin and (opt-in) close workspaces, and notify you or show status in
-its own sidebar entry. Opt-in (allow = panes): open panes next to its own that
-run a command you named in the settings, and type into, read and close only
-those panes. Never: typing into or reading any other terminal, running a command
-of the agent's choice, the browser, or any other cmux command.
+Lets an agent you don't want at your keyboard work with cmux, as far as the
+user's level allows (level =, each adding to the one before): signal (notify,
+status, progress, log in its own sidebar entry), arrange (default: list, open
+repos, switch to, rename, color, describe, pin, move workspaces; opt-in close),
+show, team (panes that run a command the user named, driven only by the session
+that opened them) and trust (groups the user names). Never: typing into any
+other terminal, running a command of the agent's choice, settings, browser
+automation or ssh.
 
 Made for agents in containers (e.g. cbox, whose host MCP relay runs it on the
 Mac), and useful for any MCP client. Settings: ~/.config/cmux-safe-mcp/config.
@@ -38,8 +39,17 @@ STATUS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
 SURFACE_RE = re.compile(r"^(surface:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                         r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
 COMMAND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-EXTRAS = {"close", "panes"}  # actions that stay off unless listed in allow =
-SETTINGS_KEYS = {"folder", "allow", "cmux", "command", "max_panes", "lead_width"}
+# How far an agent may go, each level adding to the one before (docs/plans/levels.md):
+# signal: writes only to its own sidebar entry and tab; arrange: + reads workspace
+# metadata and labels and arranges any workspace; show: + shows the user content
+# from its own folder; team: + runs the user's [commands] in panes and drives only
+# those; trust: + the groups the user names in trust =.
+LEVELS = ("signal", "arrange", "show", "team", "trust")
+DEFAULT_LEVEL = "arrange"
+TRUST_GROUPS = ("screens", "messages", "urls", "history", "activity")
+EXTRAS = {"close", "panes"}  # allow =: close is an add-on; panes is the old name of level = team
+PANES_ALIAS_UNTIL = "2027-03-31"
+SETTINGS_KEYS = {"folder", "level", "trust", "allow", "cmux", "command", "max_panes", "lead_width"}
 DEFAULT_MAX_PANES = 4
 COLUMN_PANES = 4  # panes per column right of the session's own; two columns, so 8 panes at most
 DEFAULT_LEAD_WIDTH = 60  # percent of the window the session's own pane keeps when it opens panes
@@ -69,6 +79,23 @@ TIPS = {
 }
 TIP_MAX = 300
 LIST_FIELDS = ("ref", "title", "custom_color", "description", "current_directory", "pinned", "selected")
+
+
+LEVEL_NOTES = {
+    "signal": "writes only to its own sidebar entry and tab",
+    "arrange": "+ lists, labels and arranges workspaces, opens your repos",
+    "show": "+ shows you files and diffs from its own folder",
+    "team": "+ runs your [commands] in panes and drives only those",
+    "trust": "+ the groups in trust =",
+}
+# What each trust group lets the agent do that the levels below don't: check prints it.
+TRUST_RISKS = {
+    "screens": "reads any terminal in cmux: what's on screen there (tokens, env output) and other projects' work",
+    "messages": "talks to other agents in cmux, which may have more rights than it",
+    "urls": "opens web addresses in cmux's browser: data can leave your Mac in the address",
+    "history": "reads other agents' sessions and transcripts",
+    "activity": "sees processes with their command lines, cmux's events and all notifications",
+}
 
 
 class Refused(Exception):
@@ -105,6 +132,7 @@ def load_config(path=None):
     allow = {a for a in s.get("allow", "").replace(",", " ").split() if a}
     if allow - EXTRAS:
         raise Refused(f"[settings] allow = {', '.join(sorted(allow - EXTRAS))} is unknown (known: {', '.join(sorted(EXTRAS))})")
+    level, trust = load_level(s, allow)
     folder = os.path.expanduser(s.get("folder", DEFAULT_FOLDER))
     if not os.path.isabs(folder):
         raise Refused("[settings] folder must be an absolute path, e.g. folder = ~/Workspace")
@@ -126,8 +154,8 @@ def load_config(path=None):
         lead_width = -1
     if not 50 <= lead_width <= 90:
         raise Refused("[settings] lead_width must be a number from 50 to 90 (percent of the window)")
-    if "panes" in allow and not commands:
-        raise Refused("allow = panes needs a [commands] section: the commands a pane may run, e.g. worker = cbox")
+    if at_least(level, "team") and not commands:
+        raise Refused(f"level = {level} needs a [commands] section: the commands a pane may run, e.g. worker = cbox")
     sources = []
     for name in cp.sections():
         if name in ("settings", "commands", "tips"):
@@ -149,10 +177,38 @@ def load_config(path=None):
     command = s.get("command", "").strip()
     if any(ord(c) < 32 or ord(c) == 127 for c in command):
         raise Refused("[settings] command must be one line")
-    return {"folder": os.path.realpath(folder), "allow": allow, "cmux": s.get("cmux", ""),
+    return {"folder": os.path.realpath(folder), "level": level, "trust": trust, "allow": allow - {"panes"},
+            "panes_alias": "panes" in allow, "cmux": s.get("cmux", ""),
             "command": command, "sources": sources,
             "commands": {n: c.strip() for n, c in commands.items()}, "max_panes": max_panes,
             "lead_width": lead_width, "tips": load_tips(read_tips(path))}
+
+
+def load_level(s, allow):
+    """(level, trust groups) from [settings] level =, trust = and the old allow = panes."""
+    level = s.get("level", "").strip()
+    if level and level not in LEVELS:
+        raise Refused(f"[settings] level = {level} is unknown (known, each adding to the one before: {', '.join(LEVELS)})")
+    if level and "panes" in allow:
+        raise Refused(f"[settings] allow = panes is the old name of level = team: remove panes from allow "
+                      f"(level = {level} already says how far the agent may go)")
+    level = level or ("team" if "panes" in allow else DEFAULT_LEVEL)
+    trust = [g for g in s.get("trust", "").replace(",", " ").split() if g]
+    unknown = [g for g in trust if g not in TRUST_GROUPS]
+    if unknown:
+        raise Refused(f"[settings] trust = {', '.join(unknown)} is unknown (known: {', '.join(TRUST_GROUPS)})")
+    if level == "trust" and not trust:
+        raise Refused("level = trust needs the groups you trust the agent with, e.g. trust = screens "
+                      f"(known: {', '.join(TRUST_GROUPS)}; see cmux-safe-mcp --help)")
+    if trust and level != "trust":
+        raise Refused(f"[settings] trust = only counts with level = trust (now: level = {level}) — remove it, or set level = trust")
+    if "close" in allow and not at_least(level, "arrange"):
+        raise Refused("allow = close needs level = arrange or higher: the agent picks the workspace from cmux_list")
+    return level, set(trust)
+
+
+def at_least(level, wanted):
+    return LEVELS.index(level) >= LEVELS.index(wanted)
 
 
 def read_tips(path):
@@ -903,9 +959,16 @@ TOOLS = [
      ["pane", "size"]),
     ("cmux_pane_close", tool_pane_close, "Closes a pane this session opened and ends what runs in it.", PANE, ["pane"]),
 ]
-EXTRA_TOOLS = {"cmux_close": "close", "cmux_pane_open": "panes", "cmux_pane_list": "panes",
-               "cmux_pane_send": "panes", "cmux_pane_key": "panes", "cmux_pane_read": "panes",
-               "cmux_pane_close": "panes", "cmux_pane_focus": "panes", "cmux_pane_resize": "panes"}
+# The level each tool needs (LEVELS). Every tool has one: a test checks it.
+TOOL_LEVELS = {
+    **dict.fromkeys(("cmux_notify", "cmux_status", "cmux_progress", "cmux_log"), "signal"),
+    **dict.fromkeys(("cmux_list", "cmux_open", "cmux_select", "cmux_move", "cmux_rename", "cmux_color",
+                     "cmux_describe", "cmux_pin", "cmux_close"), "arrange"),
+    **dict.fromkeys(("cmux_pane_open", "cmux_pane_list", "cmux_pane_send", "cmux_pane_key", "cmux_pane_read",
+                     "cmux_pane_focus", "cmux_pane_resize", "cmux_pane_close"), "team"),
+}
+ADDON_TOOLS = {"cmux_close": "close"}  # also need their name in allow =
+TRUST_TOOLS = {}  # level trust: also need their group in trust =
 NOTE = ("cmux tools: the user's terminal app on their Mac. Workspaces are tabs in its sidebar. These tools "
         "cannot type into terminals or read them, except panes this session opened with cmux_pane_open "
         "(when the user allows it).")
@@ -919,8 +982,18 @@ def instructions(cfg):
     return NOTE + ("\n\nWhen to use them (tips the user can change):\n" + "\n".join(lines) if lines else "")
 
 
+def tool_on(cfg, name):
+    """Whether the user's settings offer the tool. Without valid settings: the
+    default level's tools, so the agent sees them and each call names the problem."""
+    if not at_least(cfg["level"] if cfg else DEFAULT_LEVEL, TOOL_LEVELS[name]):
+        return False
+    if name in ADDON_TOOLS and not (cfg and ADDON_TOOLS[name] in cfg["allow"]):
+        return False
+    return name not in TRUST_TOOLS or bool(cfg and TRUST_TOOLS[name] in cfg["trust"])
+
+
 def tools_for(cfg):
-    return [t for t in TOOLS if t[0] not in EXTRA_TOOLS or (cfg and EXTRA_TOOLS[t[0]] in cfg["allow"])]
+    return [t for t in TOOLS if tool_on(cfg, t[0])]
 
 
 def tool_specs(cfg):
@@ -998,8 +1071,16 @@ def check():
         print(f"✖ {e}")
         return 1
     print(f"✔ cmux answers: {len(items)} workspaces")
+    print(f"  level: {cfg['level']} ({LEVEL_NOTES[cfg['level']]})"
+          + (f"; allow = {', '.join(sorted(cfg['allow']))}" if cfg["allow"] else ""))
+    for g in TRUST_GROUPS:
+        if g in cfg["trust"]:
+            print(f"  ⚠ trust = {g}: {TRUST_RISKS[g]}")
+    if cfg["panes_alias"]:
+        print(f"ℹ  allow = panes is the old name of level = team: replace it with level = team "
+              f"(the old name works until {PANES_ALIAS_UNTIL})")
     print(f"  tools: {', '.join(t[0] for t in tools_for(cfg))}")
-    if "panes" in cfg["allow"]:
+    if at_least(cfg["level"], "team"):
         print(f"  panes: up to {cfg['max_panes']}, this pane keeps {cfg['lead_width']}% of the width, commands: "
               + ", ".join(f"{n} = {c}" for n, c in sorted(cfg["commands"].items())))
     tips = {n: t for n, t in cfg["tips"].items() if n in {x[0] for x in tools_for(cfg)}}
@@ -1020,11 +1101,14 @@ Settings: {path}
   [settings]
   folder  = ~/Workspace           # where repos go (optional)
   command = cbox                  # optional: run in each opened workspace (e.g. cbox, claude)
-  allow   = close panes           # optional: also close workspaces / open and drive its own panes
-  max_panes = 4                   # optional: panes open at once on this Mac (allow = panes)
+  level   = arrange               # optional: signal, arrange (default), show, team or trust
+                                  #   each adds to the one before; team: panes running [commands]
+  trust   = screens               # level = trust only: screens, messages, urls, history, activity
+  allow   = close                 # optional: also close workspaces (never the agent's own)
+  max_panes = 4                   # optional: panes open at once on this Mac (level = team)
   cmux    = /path/to/cmux         # optional: when cmux is not on the PATH
 
-  [commands]                      # allow = panes: what a pane may run, by name
+  [commands]                      # level = team: what a pane may run, by name
   worker  = cbox
 
   [tips]                          # optional: when agents should use a tool

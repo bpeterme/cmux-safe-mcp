@@ -344,7 +344,7 @@ class OwnWorkspaceTests(Base):
 
 
 LEAD = "surface:7"
-PANES = """allow = panes
+PANES = """level = team
             max_panes = 2
             [commands]
             worker = cbox --worker
@@ -366,7 +366,7 @@ class PaneTests(Base):
         names = {t["name"] for t in m.tool_specs(m.load_config())}
         self.assertFalse({n for n in names if n.startswith("cmux_pane")})
         self.assertIn("unknown tool", self.refused("cmux_pane_open", {"command": "worker"}))
-        self.write_config(settings="allow = panes")
+        self.write_config(settings="level = team")
         with self.assertRaises(m.Refused) as cm:
             m.load_config()
         self.assertIn("needs a [commands] section", str(cm.exception))
@@ -624,14 +624,80 @@ class PaneTests(Base):
         self.assertEqual(self.call("cmux_pane_list")["open"], 2)
 
     def test_settings_problems(self):
-        for settings, want in [("allow = panes\nmax_panes = 0\n[commands]\nw = x", "max_panes must be"),
-                               ("allow = panes\nmax_panes = 9\n[commands]\nw = x", "from 1 to 8"),
-                               ("allow = panes\n[commands]\nW! = x", "[commands] w!: a name"),
-                               ("allow = panes\n[commands]\nw =", "[commands] w must be one command")]:
+        for settings, want in [("level = team\nmax_panes = 0\n[commands]\nw = x", "max_panes must be"),
+                               ("level = team\nmax_panes = 9\n[commands]\nw = x", "from 1 to 8"),
+                               ("level = team\n[commands]\nW! = x", "[commands] w!: a name"),
+                               ("level = team\n[commands]\nw =", "[commands] w must be one command")]:
             self.write_config(settings=settings)
             with self.assertRaises(m.Refused) as cm:
                 m.load_config()
             self.assertIn(want, str(cm.exception), settings)
+
+
+class LevelTests(Base):
+    def names(self, settings=""):
+        self.write_config(settings=settings)
+        return {t["name"] for t in m.tool_specs(m.load_config())}
+
+    def test_every_tool_has_a_level(self):
+        self.assertEqual(set(m.TOOL_LEVELS), {t[0] for t in m.TOOLS})
+        self.assertTrue(set(m.TOOL_LEVELS.values()) <= set(m.LEVELS))
+        self.assertTrue(set(m.TRUST_TOOLS) <= {n for n, lv in m.TOOL_LEVELS.items() if lv == "trust"})
+        self.assertEqual(set(m.TRUST_TOOLS.values()) - set(m.TRUST_GROUPS), set())
+
+    def test_each_level_adds_to_the_one_before(self):
+        cmds = "\n[commands]\nworker = cbox"
+        seen = set()
+        for level in m.LEVELS:
+            trust = "\ntrust = " + " ".join(m.TRUST_GROUPS) if level == "trust" else ""
+            names = self.names(f"level = {level}{trust}{cmds}")
+            self.assertTrue(seen <= names, level)
+            self.assertEqual(names, {n for n, lv in m.TOOL_LEVELS.items()
+                                     if m.at_least(level, lv) and n not in m.ADDON_TOOLS}, level)
+            seen = names
+
+    def test_signal_offers_only_the_own_entry(self):
+        names = self.names("level = signal")
+        self.assertIn("cmux_status", names)
+        self.assertNotIn("cmux_list", names)
+        self.assertNotIn("cmux_rename", names)
+        self.assertIn("unknown tool", self.refused("cmux_list"))
+
+    def test_default_is_arrange_and_old_allow_panes_means_team(self):
+        self.assertEqual(self.names(), self.names("level = arrange"))
+        self.write_config(settings="allow = panes\n[commands]\nworker = cbox")
+        cfg = m.load_config()
+        self.assertEqual((cfg["level"], cfg["allow"], cfg["panes_alias"]), ("team", set(), True))
+
+    def test_close_stays_an_add_on(self):
+        self.assertNotIn("cmux_close", self.names("level = trust\ntrust = screens\n[commands]\nw = x"))
+        self.assertIn("cmux_close", self.names("level = show\nallow = close"))
+
+    def test_trust_groups_must_be_named(self):
+        for settings, want in [("level = everything", "level = everything is unknown"),
+                               ("level = trust", "level = trust needs the groups"),
+                               ("level = trust\ntrust = all", "trust = all is unknown"),
+                               ("level = show\ntrust = screens", "trust = only counts with level = trust"),
+                               ("level = show\nallow = panes", "allow = panes is the old name of level = team"),
+                               ("level = signal\nallow = close", "allow = close needs level = arrange")]:
+            self.write_config(settings=settings)
+            with self.assertRaises(m.Refused) as cm:
+                m.load_config()
+            self.assertIn(want, str(cm.exception), settings)
+
+    def test_check_prints_the_level_and_each_trusted_risk(self):
+        self.write_config(settings="allow = panes\n[commands]\nworker = cbox")
+        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+                           env=os.environ)
+        self.assertIn("level: team", p.stdout)
+        self.assertIn("replace it with level = team", p.stdout)
+        self.write_config(settings="level = trust\ntrust = screens, urls\n[commands]\nworker = cbox")
+        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+                           env=os.environ)
+        self.assertIn("level: trust", p.stdout)
+        self.assertIn("⚠ trust = screens", p.stdout)
+        self.assertIn("⚠ trust = urls", p.stdout)
+        self.assertNotIn("trust = history", p.stdout)
 
 
 class ConfigTests(Base):

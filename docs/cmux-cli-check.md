@@ -1,6 +1,6 @@
 # cmux CLI check for the pane tools
 
-The pane tools (`allow = panes`) call the cmux CLI with the exact arguments
+The pane tools (`level = team`) call the cmux CLI with the exact arguments
 below. The tests pin them with a fake cmux (`PaneTests` in
 `tests/test_cmux_safe_mcp.py`); this page checks them against a real cmux.
 

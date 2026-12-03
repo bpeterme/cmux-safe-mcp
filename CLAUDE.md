@@ -11,17 +11,30 @@ without cbox, and nothing in it may depend on cbox.
 
 ## Safety rules — never weaken without the user's explicit OK
 
-1. **No tool that controls or reads terminals**, with one exception: the opt-in
-   pane tools (`allow = panes`, OK'd by the user 2026-11-17). They act only on
-   panes this server opened for the calling session (owner = its
-   `CMUX_SURFACE_ID`, recorded in the state file), never on the session's own
-   pane or anyone else's. The one exception is layout: after opening a pane, the
-   server may widen the session's own pane to `lead_width` (`resize-pane`, OK'd
-   by the user 2026-11-17), and `cmux_pane_resize` may make the session's own
-   pane wider or narrower when it resizes a pane next to it (OK'd by the user
-   2026-11-29). No other session's pane ever gives or takes space. Keys are a fixed list. Never offer pasting, reading
-   selections, screenshots, recordings, the browser, ssh, hooks, raw socket
-   calls (`rpc`), sudo or settings.
+1. **Levels decide what an agent may do** (`level =`, see `LEVELS` and
+   `docs/plans/levels.md`; five levels OK'd by the user 2026-12-03). Every tool
+   has a level in `TOOL_LEVELS`; a tool belongs to the lowest level whose rule
+   it fits:
+   - `signal`: writes only to the session's own sidebar entry and own tab.
+   - `arrange` (default): + reads workspace metadata (title, folder, color),
+     never content; labels and arranges any workspace.
+   - `show`: + shows the *user* content from the session's own folder; the
+     agent never gets the content back.
+   - `team`: + the pane tools. They act only on panes this server opened for
+     the calling session (owner = its `CMUX_SURFACE_ID`, recorded in the state
+     file), never on the session's own pane or anyone else's. Layout exception:
+     after opening a pane the server may widen the session's own pane to
+     `lead_width`, and `cmux_pane_resize` may make it wider or narrower when it
+     resizes a pane next to it (OK'd 2026-11-17 and 2026-11-29). No other
+     session's pane ever gives or takes space. Keys are a fixed list.
+   - `trust`: + only the groups the user names in `trust =` (`TRUST_GROUPS`);
+     `check` prints each group's risk.
+   **Never, at any level:** typing into or pasting into terminals the session
+   didn't open, running a command the agent picks (`sudo`, `rpc`, hooks,
+   automation, `--command` with its text), writing settings or config, browser
+   automation (eval, type, click, cookies, storage), ssh/mosh/vm/remotes. A new
+   tool that fits no level, or moves a command between levels, needs the
+   user's OK.
 2. **Start commands come only from the settings** (`[settings] command =` for
    workspaces, a name from `[commands]` for panes), never from a tool argument.
 3. **Every tool maps to fixed cmux argv lists**: no shell. Values from the agent
@@ -31,8 +44,8 @@ without cbox, and nothing in it may depend on cbox.
    messages of agents in each workspace; those never leave this server.
 5. **No default targets:** drop `CMUX_WORKSPACE_ID`/`CMUX_SURFACE_ID` when calling
    cmux, and pass `--workspace` explicitly.
-6. **Riskier actions are opt-in** (`allow =`, see `EXTRAS`), off by default. Close
-   never closes the agent's own workspace. Open panes are capped (`max_panes`),
+6. **Destructive add-ons are opt-in** (`allow = close`, see `EXTRAS`), off by
+   default. Close never closes the agent's own workspace. Open panes are capped (`max_panes`),
    counting only panes that still exist.
 
 ## Working mode

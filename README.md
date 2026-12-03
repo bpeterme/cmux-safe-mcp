@@ -21,26 +21,44 @@ cmux-safe-mcp offers a short, fixed list of actions instead. Every action maps
 to one fixed cmux command, and the agent only fills in checked values: a
 workspace ref, a title, a color.
 
+## Levels
+
+You choose how far the agent may go, in one line of the settings. Each level
+adds to the one before:
+
+| Level | The agent may |
+|-------|---------------|
+| `signal` | write only to its own sidebar entry: notifications, status, progress, log |
+| `arrange` (default) | + see workspace titles, folders and colors (never what's in them), open your repos, label and arrange workspaces |
+| `show` | + show *you* files and diffs from its own folder |
+| `team` | + open panes that run a command you named, and type into, read and close only those |
+| `trust` | + only the groups you name in `trust =`, each with its risk (`cmux-safe-mcp check` prints them) |
+
+```ini
+[settings]
+level = arrange
+```
+
 ## Tools
 
-| Tool | What it does |
-|------|--------------|
-| `cmux_list` | All workspaces: ref, title, color, description, folder, pinned, selected; `this_session` marks the agent's own |
-| `cmux_open` | Opens a repo in a new workspace named after it, colored, in `~/Workspace/<name>`. Clones it first when missing |
-| `cmux_select` | Switches to a workspace |
-| `cmux_rename`, `cmux_color`, `cmux_describe`, `cmux_pin`, `cmux_move` | Labels and arranges workspaces; `cmux_move` puts one at a place in the sidebar (not pinned ones: they stay at the top) |
-| `cmux_notify` | Shows you a notification ("tests pass", "needs your input") |
-| `cmux_status`, `cmux_progress`, `cmux_log` | A short status, a progress bar or a log line in the agent's own sidebar entry |
-| `cmux_close` | Closes a workspace. **Off** unless your settings say `allow = close`; never the agent's own |
-| `cmux_pane_open`, `cmux_pane_list` | Opens a pane that runs a command you named in `[commands]`: the first right of the agent's own, more stacked in that column (up to 4), then a second column of up to 4. The agent's pane keeps its full height and `lead_width` percent of the width; with two columns, it and each column get a third; lists the panes it opened and the command names. **Off** unless `allow = panes` |
-| `cmux_pane_send`, `cmux_pane_key`, `cmux_pane_read`, `cmux_pane_close` | Types a line, presses a key (Enter, Escape, Tab, Up, Down, Ctrl-C), reads the screen, closes — only in panes this session opened |
-| `cmux_pane_focus`, `cmux_pane_resize` | Puts the keyboard focus on a pane, or makes it wider, narrower, taller or shorter — only panes this session opened; the agent's own pane may give or take the space, no other session's |
+| Tool | Level | What it does |
+|------|-------|--------------|
+| `cmux_notify` | signal | Shows you a notification ("tests pass", "needs your input") |
+| `cmux_status`, `cmux_progress`, `cmux_log` | signal | A short status, a progress bar or a log line in the agent's own sidebar entry |
+| `cmux_list` | arrange | All workspaces: ref, title, color, description, folder, pinned, selected; `this_session` marks the agent's own |
+| `cmux_open` | arrange | Opens a repo in a new workspace named after it, colored, in `~/Workspace/<name>`. Clones it first when missing |
+| `cmux_select` | arrange | Switches to a workspace |
+| `cmux_rename`, `cmux_color`, `cmux_describe`, `cmux_pin`, `cmux_move` | arrange | Labels and arranges workspaces; `cmux_move` puts one at a place in the sidebar (not pinned ones: they stay at the top) |
+| `cmux_close` | arrange | Closes a workspace. **Off** unless your settings also say `allow = close`; never the agent's own |
+| `cmux_pane_open`, `cmux_pane_list` | team | Opens a pane that runs a command you named in `[commands]`: the first right of the agent's own, more stacked in that column (up to 4), then a second column of up to 4. The agent's pane keeps its full height and `lead_width` percent of the width; with two columns, it and each column get a third; lists the panes it opened and the command names |
+| `cmux_pane_send`, `cmux_pane_key`, `cmux_pane_read`, `cmux_pane_close` | team | Types a line, presses a key (Enter, Escape, Tab, Up, Down, Ctrl-C), reads the screen, closes — only in panes this session opened |
+| `cmux_pane_focus`, `cmux_pane_resize` | team | Puts the keyboard focus on a pane, or makes it wider, narrower, taller or shorter — only panes this session opened; the agent's own pane may give or take the space, no other session's |
 
-**Never offered:** typing, keys or reading in any terminal the agent did not
-open itself (its own included), pasting, running a command of its choice (new
-workspaces and panes run only commands from *your* settings), reading
-selections, screenshots, recordings, the browser, ssh, hooks, raw socket calls,
-or settings.
+**Never offered, at any level:** typing or pasting into any terminal the agent
+did not open itself (its own included), running a command of its choice (new
+workspaces and panes run only commands from *your* settings), sudo, hooks,
+automation, raw socket calls, changing settings, browser automation (scripts,
+clicks, cookies), or ssh.
 
 **Not passed on:** cmux's workspace list also holds the latest messages of
 agents in each workspace. `cmux_list` leaves them out.
@@ -92,18 +110,20 @@ clone   = git@gitlab.com:{repo}.git
 
 `repos` is the list of what the agent may open.
 
-**A team of agents** (opt-in): let the agent open panes beside its own, for
-example one worker agent per task.
+**A team of agents** (`level = team`): let the agent open panes beside its
+own, for example one worker agent per task.
 
 ```ini
 [settings]
-allow     = panes
+level     = team
 max_panes = 4                  # panes open at once on this Mac (1-8, default 4)
 lead_width = 60                # the agent's pane keeps this % of the width next to one column (50-90, default 60)
 
 [commands]                     # what a pane may run; the agent picks a name
 worker    = cbox
 ```
+
+`allow = panes`, the old way to say `level = team`, works until 2027-03-31.
 
 A pane runs its command with `exec`: it closes when the command ends. Only the
 session that opened a pane can type into it, read it or close it; a session
