@@ -204,11 +204,9 @@ def load_level(s, allow):
     if level == "trust" and not trust:
         raise Refused("level = trust needs the groups you trust the agent with, e.g. trust = screens "
                       f"(known: {', '.join(TRUST_GROUPS)}; see cmux-safe-mcp --help)")
-    if trust and level != "trust":
-        raise Refused(f"[settings] trust = only counts with level = trust (now: level = {level}) — remove it, or set level = trust")
     if "close" in allow and not at_least(level, "arrange"):
         raise Refused("allow = close needs level = arrange or higher: the agent picks the workspace from cmux_list")
-    return level, set(trust)
+    return level, set(trust)  # kept at lower levels too: tool_on and check only use it at level = trust
 
 
 def at_least(level, wanted):
@@ -1318,7 +1316,7 @@ def instructions(cfg):
     defer tool descriptions still show the instructions."""
     tips = cfg["tips"] if cfg else TIPS
     lines = [f"- {n}: {tips[n]}" for n, *_ in tools_for(cfg) if n in tips]
-    note = NOTE_SCREENS if cfg and "screens" in cfg["trust"] else NOTE
+    note = NOTE_SCREENS if cfg and tool_on(cfg, "cmux_screen_read") else NOTE
     return note + ("\n\nWhen to use them (tips the user can change):\n" + "\n".join(lines) if lines else "")
 
 
@@ -1418,8 +1416,11 @@ def check():
     print(f"✔ cmux answers: {len(items)} workspaces")
     print(f"  level: {cfg['level']} ({LEVEL_NOTES[cfg['level']]})"
           + (f"; allow = {', '.join(sorted(cfg['allow']))}" if cfg["allow"] else ""))
+    if cfg["trust"] and cfg["level"] != "trust":
+        print(f"  trust = {', '.join(g for g in TRUST_GROUPS if g in cfg['trust'])}: ignored at level = "
+              f"{cfg['level']} (counts only with level = trust)")
     for g in TRUST_GROUPS:
-        if g in cfg["trust"]:
+        if g in cfg["trust"] and cfg["level"] == "trust":
             print(f"  ⚠ trust = {g}: {TRUST_RISKS[g]}")
     if cfg["panes_alias"]:
         print(f"ℹ  allow = panes is the old name of level = team: replace it with level = team "
@@ -1448,7 +1449,7 @@ Settings: {path}
   command = cbox                  # optional: run in each opened workspace (e.g. cbox, claude)
   level   = arrange               # optional: signal, arrange (default), show, team or trust
                                   #   each adds to the one before; team: panes running [commands]
-  trust   = screens               # level = trust only: screens, messages, urls, history, activity
+  trust   = screens               # counts only with level = trust: screens, messages, urls, history, activity
   allow   = close                 # optional: also close workspaces (never the agent's own)
   max_panes = 4                   # optional: panes open at once on this Mac (level = team)
   cmux    = /path/to/cmux         # optional: when cmux is not on the PATH

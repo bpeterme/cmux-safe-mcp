@@ -914,13 +914,21 @@ class LevelTests(Base):
         for settings, want in [("level = everything", "level = everything is unknown"),
                                ("level = trust", "level = trust needs the groups"),
                                ("level = trust\ntrust = all", "trust = all is unknown"),
-                               ("level = show\ntrust = screens", "trust = only counts with level = trust"),
                                ("level = show\nallow = panes", "allow = panes is the old name of level = team"),
                                ("level = signal\nallow = close", "allow = close needs level = arrange")]:
             self.write_config(settings=settings)
             with self.assertRaises(m.Refused) as cm:
                 m.load_config()
             self.assertIn(want, str(cm.exception), settings)
+
+    def test_trust_line_is_ignored_below_trust(self):
+        self.assertEqual(self.names("level = show\ntrust = screens urls"), self.names("level = show"))
+        self.write_config(settings="level = team\ntrust = screens\n[commands]\nworker = cbox")
+        self.assertIn("cannot type into terminals or read them", m.instructions(m.load_config()))
+        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+                           env=os.environ)
+        self.assertIn("trust = screens: ignored at level = team", p.stdout)
+        self.assertNotIn("⚠", p.stdout)
 
     def test_check_prints_the_level_and_each_trusted_risk(self):
         self.write_config(settings="allow = panes\n[commands]\nworker = cbox")

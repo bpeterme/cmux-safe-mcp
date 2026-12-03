@@ -41,7 +41,8 @@ level = arrange
 ```
 
 **`trust`** turns on nothing by itself: name the groups you trust the agent
-with. Each one gives it something the levels below never do:
+with. Below `level = trust` the `trust =` line is ignored, so you can keep it
+while you switch levels. Each one gives it something the levels below never do:
 
 ```ini
 [settings]

@@ -10,7 +10,8 @@ folder  = ~/Workspace            # where repos go (default: ~/Workspace)
 #                                #   show:    + show you files and diffs from its own folder
 #                                #   team:    + open panes running a [commands] entry, drive only those
 #                                #   trust:   + the groups in trust = (cmux-safe-mcp check lists the risks)
-# trust   = screens              # level = trust: screens, messages, urls, history, activity
+# trust   = screens              # counts only with level = trust (ignored below): screens, messages,
+#                                #   urls, history, activity
 # allow   = close                # offer cmux_close (never the agent's own workspace)
 # max_panes = 4                  # panes open at once on this Mac (level = team)
 # cmux    = /path/to/cmux        # when cmux is not on the PATH
