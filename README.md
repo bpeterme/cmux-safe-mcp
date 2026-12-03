@@ -54,9 +54,13 @@ level = arrange
 | `cmux_open` | arrange | Opens a repo in a new workspace named after it, colored, in `~/Workspace/<name>`. Clones it first when missing |
 | `cmux_select` | arrange | Switches to a workspace |
 | `cmux_rename`, `cmux_color`, `cmux_describe`, `cmux_pin`, `cmux_move` | arrange | Labels and arranges workspaces; `cmux_move` puts one at a place in the sidebar (not pinned ones: they stay at the top) |
+| `cmux_window_list`, `cmux_window_new` | arrange | Lists cmux windows, opens a new one; `cmux_list` takes a window, `cmux_move` moves a workspace to one |
 | `cmux_close` | arrange | Closes a workspace. **Off** unless your settings also say `allow = close`; never the agent's own |
+| `cmux_show` | show | Shows you a markdown file, or a git diff (unstaged, staged or against a branch), from the agent's own folder in a viewer next to its pane. Never a file outside that folder, never a URL; the agent doesn't get the content back |
+| `cmux_comments` | show | The review comments you left in cmux's diff viewer for the agent's own repo |
 | `cmux_pane_open`, `cmux_pane_list` | team | Opens a pane that runs a command you named in `[commands]`: the first right of the agent's own, more stacked in that column (up to 4), then a second column of up to 4. The agent's pane keeps its full height and `lead_width` percent of the width; with two columns, it and each column get a third; lists the panes it opened and the command names |
 | `cmux_pane_send`, `cmux_pane_key`, `cmux_pane_read`, `cmux_pane_close` | team | Types a line, presses a key (Enter, Escape, Tab, Up, Down, Ctrl-C), reads the screen, closes — only in panes this session opened |
+| `cmux_pane_swap` | team | Swaps the places of two panes this session opened |
 | `cmux_pane_focus`, `cmux_pane_resize` | team | Puts the keyboard focus on a pane, or makes it wider, narrower, taller or shorter — only panes this session opened; the agent's own pane may give or take the space, no other session's |
 
 **Never offered, at any level:** typing or pasting into any terminal the agent

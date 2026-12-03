@@ -48,6 +48,11 @@ FAKE_CMUX = textwrap.dedent("""\
     elif sys.argv[1] == "close-surface":
         open(closed, "a").write(surface() + "\\n")
         print("OK")
+    elif sys.argv[1] == "list-windows":
+        print(json.dumps([{"index": 0, "id": "AAAAAAAA-0000-4000-8000-000000000001", "key": True,
+                           "workspace_count": 2, "selected_workspace_id": "x"}]))
+    elif sys.argv[1] == "new-window":
+        print("OK BBBBBBBB-0000-4000-8000-000000000002")
     elif sys.argv[1] == "list-workspaces":
         print(open(os.path.join(here, "list.json")).read())
     elif sys.argv[1] == "list-panes":
@@ -279,6 +284,19 @@ class WorkspaceToolTests(Base):
             ["workspace-action", "--action", "clear-description"] + w,
             ["workspace-action", "--action", "pin"] + w,
             ["reorder-workspace"] + w + ["--index", "0"]])
+
+    def test_windows(self):
+        self.assertEqual(self.call("cmux_window_list")["windows"][0]["window"], "AAAAAAAA-0000-4000-8000-000000000001")
+        self.assertEqual(self.call("cmux_window_new"), {"window": "BBBBBBBB-0000-4000-8000-000000000002"})
+        win = "BBBBBBBB-0000-4000-8000-000000000002"
+        self.call("cmux_move", {"workspace": "workspace:2", "window": win})
+        self.call("cmux_list", {"window": win})
+        argv = [c["argv"] for c in self.calls()]
+        self.assertIn(["move-workspace-to-window", "--workspace", "workspace:2", "--window", win], argv)
+        self.assertIn(["list-workspaces", "--json", "--window", win], argv)
+        self.assertIn("window must be", self.refused("cmux_move", {"workspace": "workspace:2", "window": "--all"}))
+        self.assertIn("not both", self.refused("cmux_move", {"workspace": "workspace:2", "window": win, "index": 1}))
+        self.assertIn("index must be", self.refused("cmux_move", {"workspace": "workspace:2"}))
 
     def test_move_refuses_pinned_workspaces(self):
         self.set_list([workspace("workspace:1", "Project A", "/somewhere/a", wid=OWN_ID, pinned=True),
@@ -578,6 +596,16 @@ class PaneTests(Base):
                 {"ref": "pane:4", "surface_refs": [bottom], "pixel_frame": {"x": 813.1, "y": 526, "width": 540.4, "height": 526}},
                 {"ref": "pane:9", "dock_scope": "global", "surface_refs": []}]}, f)
 
+    def test_swap_takes_two_own_panes(self):
+        self.column_layout()
+        a = self.call("cmux_pane_open", {"command": "worker"})["pane"]
+        b = self.call("cmux_pane_open", {"command": "worker"})["pane"]
+        self.assertEqual(self.call("cmux_pane_swap", {"pane": a, "with": b}), {"swapped": [a, b]})
+        self.assertEqual(self.argv("swap-pane"), [["swap-pane", "--workspace", "workspace:1", "--pane", "pane:2",
+                                                   "--target-pane", "pane:4", "--focus", "false"]])
+        self.assertIn("not a pane this session opened", self.refused("cmux_pane_swap", {"pane": a, "with": LEAD}))
+        self.assertIn("another pane", self.refused("cmux_pane_swap", {"pane": a, "with": a}))
+
     def test_focus_acts_on_the_cmux_pane_of_own_panes(self):
         self.column_layout()
         p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
@@ -699,6 +727,66 @@ class PaneTests(Base):
             with self.assertRaises(m.Refused) as cm:
                 m.load_config()
             self.assertIn(want, str(cm.exception), settings)
+
+
+class ShowTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.write_config(settings="level = show")
+        self.folder = os.path.realpath(os.path.join(self.t, "own"))
+        os.makedirs(os.path.join(self.folder, "docs"))
+        with open(os.path.join(self.folder, "docs", "plan.md"), "w") as f:
+            f.write("# plan\n")
+        with open(os.path.join(self.t, "secret.md"), "w") as f:
+            f.write("secret\n")
+        os.symlink(os.path.join(self.t, "secret.md"), os.path.join(self.folder, "link.md"))
+        with open(os.path.join(self.folder, "notes.txt"), "w") as f:
+            f.write("x\n")
+        self.set_list([workspace("workspace:1", "Project A", self.folder, wid=OWN_ID),
+                       workspace("workspace:2", "Project B", "/somewhere/b")])
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        os.environ["CMUX_SURFACE_ID"] = "surface:7"
+
+    def argv(self, cmd):
+        return [c["argv"] for c in self.calls() if c["argv"][0] == cmd]
+
+    def test_off_below_show(self):
+        self.write_config()
+        self.assertIn("unknown tool", self.refused("cmux_show", {"file": "docs/plan.md"}))
+
+    def test_markdown_from_the_own_folder_only(self):
+        self.assertEqual(self.call("cmux_show", {"file": "docs/plan.md"}), {"shown": "docs/plan.md"})
+        self.assertEqual(self.argv("markdown"), [["markdown", "open", os.path.join(self.folder, "docs", "plan.md"),
+                                                  "--workspace", "workspace:1", "--surface", "surface:7",
+                                                  "--direction", "right"]])
+        for bad in ["../secret.md", "link.md", os.path.join(self.t, "secret.md"), "notes.txt", "nope.md"]:
+            self.refused("cmux_show", {"file": bad})
+        self.assertEqual(len(self.argv("markdown")), 1)
+        self.assertIn("either file", self.refused("cmux_show", {}))
+        self.assertIn("either file", self.refused("cmux_show", {"file": "docs/plan.md", "diff": "staged"}))
+
+    def test_diff_runs_in_the_own_folder_without_urls(self):
+        self.call("cmux_show", {"diff": "staged"})
+        self.call("cmux_show", {"diff": "branch", "base": "origin/main", "title": "my change"})
+        own = ["--cwd", self.folder, "--workspace", "workspace:1", "--surface", "surface:7", "--no-focus"]
+        self.assertEqual(self.argv("diff"), [["diff", "--source", "staged"] + own,
+                                             ["diff", "--source", "branch"] + own +
+                                             ["--base", "origin/main", "--title", "my change"]])
+        for args in [{"diff": "https://example.com/x.patch"}, {"diff": "branch", "base": "--output=/tmp/x"},
+                     {"diff": "branch", "base": "a..b"}, {"diff": "staged", "base": "main"},
+                     {"diff": "branch", "base": "a b"}]:
+            self.refused("cmux_show", args)
+        self.assertEqual(len(self.argv("diff")), 2)
+
+    def test_comments_of_the_own_repo(self):
+        self.call("cmux_comments")
+        self.call("cmux_comments", {"all": True})
+        self.assertEqual(self.argv("comments"), [["comments", "list", "--repo", self.folder],
+                                                 ["comments", "list", "--repo", self.folder, "--all"]])
+
+    def test_unknown_folder_is_refused(self):
+        self.set_list([workspace("workspace:1", "Project A", None, wid=OWN_ID)])
+        self.assertIn("no folder", self.refused("cmux_comments"))
 
 
 class LevelTests(Base):

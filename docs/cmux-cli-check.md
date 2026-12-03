@@ -26,6 +26,12 @@ below. The tests pin them with a fake cmux (`PaneTests` in
 | `cmux_flash` | `trigger-flash --workspace <ws> --surface <own or p>` |
 | `cmux_usage` | `top --workspace <ws>` (no `--processes`) |
 | `cmux_tab_rename` | `rename-tab --workspace <ws> --surface <own or p> <title>` |
+| `cmux_show` (file) | `markdown open <absolute path in the own folder> --workspace <ws> --surface <own> --direction right` |
+| `cmux_show` (diff) | `diff --source unstaged\|staged\|branch --cwd <own folder> --workspace <ws> --surface <own> --no-focus [--base <ref>] [--title <t>]` |
+| `cmux_comments` | `comments list --repo <own folder> [--all]` |
+| `cmux_window_list`, `cmux_window_new` | `list-windows --json`; `new-window` (prints `OK <window id>`) |
+| `cmux_move` (window) | `move-workspace-to-window --workspace <ws> --window <id>` |
+| `cmux_pane_swap` | `list-panes` lookup for both, then `swap-pane --workspace <ws> --pane <pane:N> --target-pane <pane:M> --focus false` |
 | `cmux_move` | `list-workspaces --json` (pinned ones are refused), then `reorder-workspace --workspace <ws> --index <0-999>` |
 | (every pane tool) | `read-screen --workspace <ws> --surface <p> --lines 1` to see if a pane still exists |
 

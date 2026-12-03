@@ -35,6 +35,8 @@ PATTERN_RE = re.compile(rf"^{PATTERN_PART}(?:/{PATTERN_PART}){{1,20}}$")
 SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 WORKSPACE_RE = re.compile(r"^(workspace:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                           r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
+WINDOW_RE = re.compile(r"^(window:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
+                       r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
 STATUS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
 SURFACE_RE = re.compile(r"^(surface:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                         r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
@@ -277,9 +279,9 @@ def cmux(cfg, args, cwd=None):
     return out
 
 
-def workspaces(cfg):
+def workspaces(cfg, window=None):
     try:
-        data = json.loads(cmux(cfg, ["list-workspaces", "--json"]))
+        data = json.loads(cmux(cfg, ["list-workspaces", "--json", *(["--window", window] if window else [])]))
     except ValueError:
         raise Refused("cmux list-workspaces gave no JSON")
     items = data.get("workspaces") if isinstance(data, dict) else None
@@ -487,9 +489,19 @@ def tool_open(cfg, args):
 
 # --- the other tools -------------------------------------------------------------
 
+def window_arg(args, required=False):
+    w = args.get("window")
+    if w is None and not required:
+        return None
+    if not isinstance(w, str) or not WINDOW_RE.match(w):
+        raise Refused("window must be a window id from cmux_window_list")
+    return w
+
+
 def tool_list(cfg, args):
-    items = workspaces(cfg)
-    own = own_workspace(items)
+    window = window_arg(args)
+    items = workspaces(cfg, window)
+    own = own_workspace(items if not window else workspaces(cfg))
     out = []
     for w in items:
         entry = {"workspace": w.get("ref"), "title": w.get("title"), "color": w.get("custom_color"),
@@ -512,8 +524,31 @@ def tool_select(cfg, args):
     return {"selected": w}
 
 
+def tool_window_list(cfg, args):
+    try:
+        data = json.loads(cmux(cfg, ["list-windows", "--json"]))
+    except ValueError:
+        raise Refused("cmux list-windows gave no JSON")
+    items = data if isinstance(data, list) else []
+    return {"windows": [{"window": w.get("id"), "index": w.get("index"), "workspaces": w.get("workspace_count"),
+                         "selected_workspace": w.get("selected_workspace_id")}
+                        for w in items if isinstance(w, dict)]}
+
+
+def tool_window_new(cfg, args):
+    out = cmux(cfg, ["new-window"])
+    m = re.search(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b", out)
+    return {"window": m.group(0) if m else None}
+
+
 def tool_move(cfg, args):
     w, index = workspace_arg(cfg, args), args.get("index")
+    if args.get("window") is not None:
+        window = window_arg(args, required=True)
+        if index is not None:
+            raise Refused("give either index (a place in the sidebar) or window, not both")
+        cmux(cfg, ["move-workspace-to-window", "--workspace", w, "--window", window])
+        return {"workspace": w, "window": window}
     if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= 999:
         raise Refused("index must be a number from 0 (the top of the sidebar) to 999")
     if any(w in (x.get("ref"), x.get("id")) and x.get("pinned") for x in workspaces(cfg)):
@@ -674,6 +709,53 @@ def tool_usage(cfg, args):
     """CPU and memory of this session's own workspace, without process lists."""
     own = own_or_refuse(cfg)
     return {"workspace": own, "usage": cmux(cfg, ["top", "--workspace", own])}
+
+
+DIFF_SOURCES = ("unstaged", "staged", "branch")
+GIT_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./^~@{}-]{0,199}$")
+MARKDOWN_EXTS = (".md", ".markdown")
+
+
+def tool_show(cfg, args):
+    """Shows the user a markdown file or a git diff from this session's own
+    folder in a viewer next to its pane. cmux reads the file; the agent gets
+    back only where the viewer opened."""
+    path, source = args.get("file"), args.get("diff")
+    if (path is None) == (source is None):
+        raise Refused("give either file (a markdown file in this session's folder) or diff (unstaged, staged or branch)")
+    own, folder = own_folder(cfg)
+    try:
+        near = ["--surface", own_surface()]
+    except Refused:
+        near = []
+    if path is not None:
+        if not isinstance(path, str) or not path or len(path) > 1000 or any(ord(c) < 32 for c in path):
+            raise Refused("file must be a path in this session's folder, e.g. docs/plan.md")
+        full = os.path.realpath(os.path.join(folder, path))
+        if not full.startswith(folder + os.sep):
+            raise Refused("file must be inside this session's folder (links out of it count as outside)")
+        if not full.lower().endswith(MARKDOWN_EXTS) or not os.path.isfile(full):
+            raise Refused("file must be an existing markdown file (.md or .markdown) in this session's folder")
+        cmux(cfg, ["markdown", "open", full, "--workspace", own, *near, "--direction", "right"])
+        return {"shown": os.path.relpath(full, folder)}
+    if source not in DIFF_SOURCES:
+        raise Refused(f"diff must be one of: {', '.join(DIFF_SOURCES)}")
+    base, title = args.get("base"), text_arg(args, "title", 100, required=False)
+    if base is not None and (source != "branch" or not isinstance(base, str) or not GIT_REF_RE.match(base)
+                             or ".." in base):
+        raise Refused("base is a branch or commit, e.g. main, and only for diff = branch")
+    cmux(cfg, ["diff", "--source", source, "--cwd", folder, "--workspace", own, *near, "--no-focus",
+               *(["--base", base] if base else []), *(["--title", title] if title else [])])
+    return {"shown": f"{source} diff", "base": base}
+
+
+def tool_comments(cfg, args):
+    """The review comments the user left in cmux's diff viewer for this session's repo."""
+    every = args.get("all", False)
+    if not isinstance(every, bool):
+        raise Refused("all must be true or false")
+    own, folder = own_folder(cfg)
+    return {"comments": cmux(cfg, ["comments", "list", "--repo", folder, *(["--all"] if every else [])])}
 
 
 def tool_tab_rename(cfg, args):
@@ -984,6 +1066,19 @@ def tool_pane_resize(cfg, args):
     return {"pane": ref, "size": size, "amount": amount, axis: now}
 
 
+def tool_pane_swap(cfg, args):
+    """Swaps two panes this session opened."""
+    ref, rec = owned_pane(cfg, args)
+    other, orec = owned_pane(cfg, {"pane": args.get("with")})
+    if other == ref or orec["workspace"] != rec["workspace"]:
+        raise Refused("with must be another pane this session opened, in the same workspace")
+    items = list_panes(cfg, rec["workspace"])
+    a, b = cmux_pane_of(items, ref), cmux_pane_of(items, other)
+    cmux(cfg, ["swap-pane", "--workspace", rec["workspace"], "--pane", a["ref"], "--target-pane", b["ref"],
+               "--focus", "false"])
+    return {"swapped": [ref, other]}
+
+
 def tool_pane_close(cfg, args):
     ref, rec = owned_pane(cfg, args)
     with Lock():
@@ -1001,8 +1096,9 @@ def tool_pane_close(cfg, args):
 WS = {"workspace": {"type": "string", "description": "A ref like workspace:12, from cmux_list"}}
 PANE = {"pane": {"type": "string", "description": "A ref like surface:12, from cmux_pane_open"}}
 TOOLS = [
-    ("cmux_list", tool_list, "All cmux workspaces: ref, title, color, description, folder, pinned, selected. "
-     "this_session marks the workspace this session runs in.", {}, []),
+    ("cmux_list", tool_list, "All cmux workspaces of a window (default: the current one): ref, title, "
+     "color, description, folder, pinned, selected. this_session marks the workspace this session runs in.",
+     {"window": {"type": "string", "description": "a window id from cmux_window_list"}}, []),
     ("cmux_open", tool_open, "Opens a repository in a new cmux workspace named after it, colored, in "
      "~/Workspace/<name> (the user's settings may start a command there, e.g. cbox); clones it first when missing. A bare name is enough when the "
      "user's settings fix the owner.", {
@@ -1011,9 +1107,13 @@ TOOLS = [
          "source": {"type": "string", "description": "a git host from the user's settings, e.g. github or gitlab "
                     "(default: the first that has the repo)"}}, ["repo"]),
     ("cmux_select", tool_select, "Switches cmux to a workspace.", WS, ["workspace"]),
-    ("cmux_move", tool_move, "Moves a workspace to a place in the sidebar; 0 is the top. "
-     "Pinned workspaces stay at the top: unpin them first.",
-     dict(WS, index={"type": "integer"}), ["workspace", "index"]),
+    ("cmux_move", tool_move, "Moves a workspace to a place in the sidebar (index; 0 is the top), or to "
+     "another cmux window (window). Pinned workspaces stay at the top: unpin them first.",
+     dict(WS, index={"type": "integer"}, window={"type": "string", "description": "a window id from "
+                                                 "cmux_window_list"}), ["workspace"]),
+    ("cmux_window_list", tool_window_list, "The cmux windows: id, index, how many workspaces, the selected one. "
+     "cmux_list shows one window's workspaces (default: the current window).", {}, []),
+    ("cmux_window_new", tool_window_new, "Opens a new cmux window.", {}, []),
     ("cmux_rename", tool_rename, "Renames a workspace.", dict(WS, title={"type": "string"}), ["workspace", "title"]),
     ("cmux_color", tool_color, "Sets a workspace's color, or clears it with color null.",
      dict(WS, color={"type": ["string", "null"], "description": "#RRGGBB or one of: " + ", ".join(COLORS)}),
@@ -1045,6 +1145,15 @@ TOOLS = [
      "opened (pane).", {"title": {"type": "string"},
                         "pane": {"type": "string", "description": "a ref like surface:12 from cmux_pane_open "
                                  "(default: this session's own tab)"}}, ["title"]),
+    ("cmux_show", tool_show, "Shows the user a markdown file, or a git diff, from this session's folder in a "
+     "viewer next to this session's pane. You get back only that it opened.", {
+         "file": {"type": "string", "description": "a markdown file, relative to this session's folder"},
+         "diff": {"type": "string", "enum": list(DIFF_SOURCES)},
+         "base": {"type": "string", "description": "diff = branch: compare with this branch (default: cmux picks)"},
+         "title": {"type": "string"}}, []),
+    ("cmux_comments", tool_comments, "The review comments the user left in cmux's diff viewer for this "
+     "session's repo: file, lines and message. Pending ones unless all is true.",
+     {"all": {"type": "boolean"}}, []),
     ("cmux_close", tool_close, "Closes a workspace and ends whatever runs in it. Ask the user first.", WS, ["workspace"]),
     ("cmux_pane_open", tool_pane_open, "Opens a pane right of this session's that runs one of the user's named "
      "commands (e.g. another agent); more panes stack in that column. The pane closes when the command ends.", {
@@ -1066,6 +1175,9 @@ TOOLS = [
      dict(PANE, size={"type": "string", "enum": list(SIZES)},
           amount={"type": "integer", "description": f"points, 1 to {RESIZE_MAX}, default 100"}),
      ["pane", "size"]),
+    ("cmux_pane_swap", tool_pane_swap, "Swaps the places of two panes this session opened.",
+     dict(PANE, **{"with": {"type": "string", "description": "the other pane, a ref like surface:13"}}),
+     ["pane", "with"]),
     ("cmux_pane_close", tool_pane_close, "Closes a pane this session opened and ends what runs in it.", PANE, ["pane"]),
 ]
 # The level each tool needs (LEVELS). Every tool has one: a test checks it.
@@ -1073,9 +1185,10 @@ TOOL_LEVELS = {
     **dict.fromkeys(("cmux_notify", "cmux_status", "cmux_progress", "cmux_log", "cmux_tab_rename",
                      "cmux_todo", "cmux_pr", "cmux_flash", "cmux_usage"), "signal"),
     **dict.fromkeys(("cmux_list", "cmux_open", "cmux_select", "cmux_move", "cmux_rename", "cmux_color",
-                     "cmux_describe", "cmux_pin", "cmux_close"), "arrange"),
+                     "cmux_describe", "cmux_pin", "cmux_close", "cmux_window_list", "cmux_window_new"), "arrange"),
+    **dict.fromkeys(("cmux_show", "cmux_comments"), "show"),
     **dict.fromkeys(("cmux_pane_open", "cmux_pane_list", "cmux_pane_send", "cmux_pane_key", "cmux_pane_read",
-                     "cmux_pane_focus", "cmux_pane_resize", "cmux_pane_close"), "team"),
+                     "cmux_pane_focus", "cmux_pane_resize", "cmux_pane_swap", "cmux_pane_close"), "team"),
 }
 ADDON_TOOLS = {"cmux_close": "close"}  # also need their name in allow =
 TRUST_TOOLS = {}  # level trust: also need their group in trust =
