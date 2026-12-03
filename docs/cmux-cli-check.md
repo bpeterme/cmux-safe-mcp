@@ -143,7 +143,8 @@ and compare:
 | `cmux_agent_inbox` | messages sent to this session |
 | `cmux_browser_open` url `https://example.com` | a browser pane right of this session's pane, not focused |
 | `cmux_history`, then query = a word from an old session | session list; matches |
-| `cmux_activity` processes, notifications, events | each returns within a few seconds (events must not hang) |
+| `cmux_activity` processes, notifications, events | each returns within a few seconds; events: the events of those 2 seconds, or "no events in the last 2 seconds" |
+| `cmux_window_new`, then any own-workspace tool (e.g. `cmux_log`) | still works while the new window is in front |
 
 Then set `level = signal`: the agent only sees the signal tools (`cmux_list` is
 gone).

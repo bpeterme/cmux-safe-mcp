@@ -52,6 +52,15 @@ FAKE_CMUX = textwrap.dedent("""\
         out = sys.argv[sys.argv.index("--out") + 1]
         open(out, "wb").write(b"PNGDATA")
         print(f"10x10 7 {out}")
+    elif sys.argv[1] == "list-windows" and os.path.exists(os.path.join(here, "windows.json")):
+        print(open(os.path.join(here, "windows.json")).read())
+    elif sys.argv[1] == "list-workspaces" and "--window" in sys.argv and os.path.exists(
+            os.path.join(here, "list-" + sys.argv[sys.argv.index("--window") + 1] + ".json")):
+        print(open(os.path.join(here, "list-" + sys.argv[sys.argv.index("--window") + 1] + ".json")).read())
+    elif sys.argv[1] == "events":
+        print('{"seq": 1}')
+        sys.stderr.write("Error: Timed out waiting for a matching event\\n")
+        sys.exit(1)
     elif sys.argv[1] == "list-windows":
         print(json.dumps([{"index": 0, "id": "AAAAAAAA-0000-4000-8000-000000000001", "key": True,
                            "workspace_count": 2, "selected_workspace_id": "x"}]))
@@ -279,7 +288,7 @@ class WorkspaceToolTests(Base):
         self.call("cmux_pin", {"workspace": "workspace:2", "pinned": True})
         self.call("cmux_move", {"workspace": "workspace:2", "index": 0})
         w = ["--workspace", "workspace:2"]
-        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] != "list-workspaces"], [
+        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] not in ("list-workspaces", "list-windows")], [
             ["select-workspace"] + w,
             ["workspace-action", "--action", "rename", "--title", "New name"] + w,
             ["workspace-action", "--action", "set-color", "--color", "Navy"] + w,
@@ -301,6 +310,20 @@ class WorkspaceToolTests(Base):
         self.assertIn("window must be", self.refused("cmux_move", {"workspace": "workspace:2", "window": "--all"}))
         self.assertIn("not both", self.refused("cmux_move", {"workspace": "workspace:2", "window": win, "index": 1}))
         self.assertIn("index must be", self.refused("cmux_move", {"workspace": "workspace:2"}))
+
+    def test_own_workspace_is_found_in_a_window_behind_the_front_one(self):
+        front, back = "AAAAAAAA-0000-4000-8000-000000000001", "CCCCCCCC-0000-4000-8000-000000000003"
+        with open(os.path.join(self.t, "windows.json"), "w") as f:
+            json.dump([{"index": 0, "id": front}, {"index": 1, "id": back}], f)
+        with open(os.path.join(self.t, f"list-{front}.json"), "w") as f:
+            json.dump({"workspaces": [workspace("workspace:9", "Home", "/somewhere/home")]}, f)
+        with open(os.path.join(self.t, f"list-{back}.json"), "w") as f:
+            json.dump({"workspaces": [workspace("workspace:1", "Project A", "/somewhere/a", wid=OWN_ID)]}, f)
+        self.set_list([workspace("workspace:9", "Home", "/somewhere/home")])  # list-workspaces alone: the front window
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        self.assertEqual(self.call("cmux_log", {"message": "found"}), {"workspace": "workspace:1", "logged": "found"})
+        self.write_config(settings="allow = close")
+        self.assertIn("own workspace", self.refused("cmux_close", {"workspace": "workspace:1"}))
 
     def test_move_refuses_pinned_workspaces(self):
         self.set_list([workspace("workspace:1", "Project A", "/somewhere/a", wid=OWN_ID, pinned=True),
@@ -340,7 +363,7 @@ class OwnWorkspaceTests(Base):
         self.call("cmux_progress", {"value": None})
         self.call("cmux_log", {"message": "tests pass"})
         own = ["--workspace", "workspace:1"]
-        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] != "list-workspaces"], [
+        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] not in ("list-workspaces", "list-windows")], [
             ["notify", "--title", "Done", "--body", "Tests pass"] + own,
             ["set-status", "agent", "tests running"] + own,
             ["clear-status", "agent"] + own,
@@ -855,6 +878,7 @@ class TrustTests(Base):
         self.assertIn(["vault", "sessions", "--limit", "20"], argv)
         self.assertIn(["vault", "search", "deploy", "--limit", "5"], argv)
         self.assertIn(["list-notifications"], argv)
+        self.assertEqual(self.call("cmux_activity", {"kind": "events"}), {"events": '{"seq": 1}'})
         self.refused("cmux_history", {"query": "--json"})
         self.refused("cmux_activity", {"kind": "send"})
 

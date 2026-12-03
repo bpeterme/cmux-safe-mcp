@@ -254,7 +254,7 @@ def tilde(path):
 
 # --- cmux -----------------------------------------------------------------------
 
-def cmux(cfg, args, cwd=None):
+def cmux(cfg, args, cwd=None, timed_out_ok=False):
     """Output of the cmux CLI with args, as a list (never a shell). The caller's
     workspace and surface are dropped from the environment, so nothing targets
     a workspace by default: every command names its workspace."""
@@ -271,6 +271,8 @@ def cmux(cfg, args, cwd=None):
     except (OSError, subprocess.SubprocessError) as e:
         raise Refused(f"cmux did not run: {e.__class__.__name__}")
     out, errs = p.stdout.decode(errors="replace").strip(), p.stderr.decode(errors="replace").strip()
+    if p.returncode != 0 and timed_out_ok and "timed out" in errs.lower():
+        return out  # cmux events: the wait ended; what came so far is the answer
     if p.returncode != 0:
         msg = (errs or out)[-300:] or "no output"
         hint = (" — cmux lets in only processes started in cmux terminals by default; in cmux's settings, "
@@ -288,6 +290,25 @@ def workspaces(cfg, window=None):
     if not isinstance(items, list):
         raise Refused("cmux list-workspaces gave no workspace list")
     return [w for w in items if isinstance(w, dict)]
+
+
+def window_ids(cfg):
+    """The ids of all cmux windows, or [] when cmux gives none."""
+    try:
+        data = json.loads(cmux(cfg, ["list-windows", "--json"]))
+    except (Refused, ValueError):
+        return []
+    return [w["id"] for w in data if isinstance(w, dict) and isinstance(w.get("id"), str)
+            and WINDOW_RE.match(w["id"])] if isinstance(data, list) else []
+
+
+def every_workspace(cfg):
+    """The workspaces of all cmux windows: list-workspaces alone shows only the
+    front window's, and the session's own may be in another."""
+    ids = window_ids(cfg)
+    if len(ids) < 2:
+        return workspaces(cfg)
+    return [w for i in ids for w in workspaces(cfg, i)]
 
 
 def own_workspace(items):
@@ -501,7 +522,7 @@ def window_arg(args, required=False):
 def tool_list(cfg, args):
     window = window_arg(args)
     items = workspaces(cfg, window)
-    own = own_workspace(items if not window else workspaces(cfg))
+    own = own_workspace(every_workspace(cfg))
     out = []
     for w in items:
         entry = {"workspace": w.get("ref"), "title": w.get("title"), "color": w.get("custom_color"),
@@ -551,7 +572,7 @@ def tool_move(cfg, args):
         return {"workspace": w, "window": window}
     if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= 999:
         raise Refused("index must be a number from 0 (the top of the sidebar) to 999")
-    if any(w in (x.get("ref"), x.get("id")) and x.get("pinned") for x in workspaces(cfg)):
+    if any(w in (x.get("ref"), x.get("id")) and x.get("pinned") for x in every_workspace(cfg)):
         raise Refused(f"{w} is pinned: cmux keeps pinned workspaces at the top — unpin it first (cmux_pin)")
     cmux(cfg, ["reorder-workspace", "--workspace", w, "--index", str(index)])
     return {"workspace": w, "index": index}
@@ -591,7 +612,7 @@ def tool_pin(cfg, args):
 
 
 def own_or_refuse(cfg):
-    own = own_workspace(workspaces(cfg))
+    own = own_workspace(every_workspace(cfg))
     if not own:
         raise Refused("this session's workspace is unknown: start the agent (or cbox) from a cmux terminal")
     return own
@@ -600,7 +621,7 @@ def own_or_refuse(cfg):
 def own_folder(cfg):
     """(own workspace ref, its folder resolved): the folder the show tools and
     cmux pr may work in."""
-    items = workspaces(cfg)
+    items = every_workspace(cfg)
     own = own_workspace(items)
     if not own:
         raise Refused("this session's workspace is unknown: start the agent (or cbox) from a cmux terminal")
@@ -778,7 +799,7 @@ def tool_tab_rename(cfg, args):
 
 def tool_close(cfg, args):
     w = workspace_arg(cfg, args)
-    items = workspaces(cfg)
+    items = every_workspace(cfg)
     if w in (own_workspace(items), next((x.get("id") for x in items if x.get("ref") == own_workspace(items)), None)):
         raise Refused("this is the session's own workspace: closing it would end this session")
     cmux(cfg, ["close-workspace", "--workspace", w])
@@ -1130,7 +1151,7 @@ def tool_screenshot(cfg, args):
 def tool_agent_message(cfg, args):
     """trust = messages: queues a message for the agent in another workspace."""
     w, text = workspace_arg(cfg, args), text_arg(args, "text", 4000)
-    items = workspaces(cfg)
+    items = every_workspace(cfg)
     own = own_workspace(items)
     sender = next((x.get("title") for x in items if own and x.get("ref") == own), None)
     sender = sender if isinstance(sender, str) and sender and not sender.startswith("-") else "cmux-safe-mcp"
@@ -1183,7 +1204,8 @@ def tool_activity(cfg, args):
     kind = args.get("kind")
     if kind not in ACTIVITY:
         raise Refused(f"kind must be one of: {', '.join(ACTIVITY)}")
-    return {kind: cmux(cfg, ACTIVITY[kind])}
+    out = cmux(cfg, ACTIVITY[kind], timed_out_ok=kind == "events")
+    return {kind: out or ("no events in the last 2 seconds" if kind == "events" else out)}
 
 
 WS = {"workspace": {"type": "string", "description": "A ref like workspace:12, from cmux_list"}}
@@ -1410,7 +1432,7 @@ def check(verbose=False):
         print(f"✖ {e}")
         return 1
     try:
-        items = workspaces(cfg)
+        items = every_workspace(cfg)
     except Refused as e:
         print(f"✖ {e}")
         return 1
