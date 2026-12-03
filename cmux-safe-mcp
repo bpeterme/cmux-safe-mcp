@@ -14,7 +14,7 @@ Made for agents in containers (e.g. cbox, whose host MCP relay runs it on the
 Mac), and useful for any MCP client. Settings: ~/.config/cmux-safe-mcp/config.
 
   cmux-safe-mcp          MCP server on stdin/stdout
-  cmux-safe-mcp check    tests the settings and the connection to cmux
+  cmux-safe-mcp check    tests the settings and the connection to cmux (-v: the details)
 """
 import base64, configparser, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from fnmatch import fnmatchcase
@@ -98,8 +98,10 @@ TRUST_RISKS = {
     "messages": "talks to other agents in cmux, which may have more rights than it",
     "urls": "opens web addresses in cmux's browser: data can leave your Mac in the address",
     "history": "reads other agents' sessions and transcripts",
-    "activity": "sees processes with their command lines, cmux's events and all notifications",
+    "activity": "sees the processes of all workspaces, cmux's events and every workspace's notifications",
 }
+TRUST_SHORT = {"screens": "read any terminal", "messages": "message other agents", "urls": "open web pages",
+               "history": "read past agent sessions", "activity": "see all processes and notifications"}
 
 
 class Refused(Exception):
@@ -1399,45 +1401,52 @@ def serve(inp=sys.stdin, out=sys.stdout):
             reply(mid, error={"code": -32601, "message": f"unknown method {method}"})
 
 
-def check():
+def check(verbose=False):
+    """A short answer: ready or not, how far the agent may go, what it may do
+    beyond team. -v adds the details: settings, repos, tools, panes, tips."""
     try:
         cfg = load_config()
     except Refused as e:
         print(f"✖ {e}")
         return 1
-    print(f"✔ settings: {tilde(config_path())}; repos go to {tilde(cfg['folder'])}")
-    for n, s in cfg["sources"]:
-        print(f"  {n}: {', '.join(patterns(s))}  (clone {s['clone']})")
     try:
         items = workspaces(cfg)
     except Refused as e:
         print(f"✖ {e}")
         return 1
-    print(f"✔ cmux answers: {len(items)} workspaces")
-    print(f"  level: {cfg['level']} ({LEVEL_NOTES[cfg['level']]})"
-          + (f"; allow = {', '.join(sorted(cfg['allow']))}" if cfg["allow"] else ""))
-    if cfg["trust"] and cfg["level"] != "trust":
-        print(f"  trust = {', '.join(g for g in TRUST_GROUPS if g in cfg['trust'])}: ignored at level = "
-              f"{cfg['level']} (counts only with level = trust)")
-    for g in TRUST_GROUPS:
-        if g in cfg["trust"] and cfg["level"] == "trust":
-            print(f"  ⚠ trust = {g}: {TRUST_RISKS[g]}")
+    level, tools = cfg["level"], tools_for(cfg)
+    ignored = " (trust = is ignored below level = trust)" if cfg["trust"] and level != "trust" else ""
+    print(f"✔ ready: level {level}, {len(tools)} tools, {len(items)} workspaces{ignored}")
+    trusted = [g for g in TRUST_GROUPS if g in cfg["trust"]] if level == "trust" else []
+    if trusted:
+        print("⚠ the agent may also " + join_and([TRUST_SHORT[g] for g in trusted]))
     if cfg["panes_alias"]:
-        print(f"ℹ  allow = panes is the old name of level = team: replace it with level = team "
-              f"(the old name works until {PANES_ALIAS_UNTIL})")
-    print(f"  tools: {', '.join(t[0] for t in tools_for(cfg))}")
-    if at_least(cfg["level"], "team"):
-        print(f"  panes: up to {cfg['max_panes']}, this pane keeps {cfg['lead_width']}% of the width, commands: "
-              + ", ".join(f"{n} = {c}" for n, c in sorted(cfg["commands"].items())))
-    tips = {n: t for n, t in cfg["tips"].items() if n in {x[0] for x in tools_for(cfg)}}
-    print("  tips: " + ("none ([tips] all = off)" if not cfg["tips"] else
-                        "what agents see; change them in [tips]" if tips else "none for these tools"))
-    for n, t in sorted(tips.items()):
-        print(f"    {n}: {t}")
+        print(f"ℹ replace allow = panes with level = team (the old name works until {PANES_ALIAS_UNTIL})")
     if os.environ.get("CMUX_WORKSPACE_ID"):
-        print("ℹ  This terminal is inside cmux, which cmux lets in anyway. A background process (like\n"
-              "   cbox's relay) may not be: check from another terminal app too.")
+        print("ℹ run this from a terminal outside cmux too: cbox's relay runs outside cmux")
+    if not verbose:
+        print("  details: cmux-safe-mcp check -v")
+        return 0
+    print(f"\nsettings: {tilde(config_path())}; repos go to {tilde(cfg['folder'])}")
+    for n, s in cfg["sources"]:
+        print(f"  {n}: {', '.join(patterns(s))}  (clone {s['clone']})")
+    print(f"level: {level} ({LEVEL_NOTES[level]})" + (f"; allow = {', '.join(sorted(cfg['allow']))}" if cfg["allow"] else ""))
+    for g in trusted:
+        print(f"  ⚠ {g}: {TRUST_RISKS[g]}")
+    print(f"tools: {', '.join(t[0] for t in tools)}")
+    if at_least(level, "team"):
+        print(f"panes: up to {cfg['max_panes']}, this pane keeps {cfg['lead_width']}% of the width, commands: "
+              + ", ".join(f"{n} = {c}" for n, c in sorted(cfg["commands"].items())))
+    tips = {n: t for n, t in cfg["tips"].items() if n in {x[0] for x in tools}}
+    print("tips: " + ("none ([tips] all = off)" if not cfg["tips"] else
+                      "what agents see; change them in [tips]" if tips else "none for these tools"))
+    for n, t in sorted(tips.items()):
+        print(f"  {n}: {t}")
     return 0
+
+
+def join_and(parts):
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
 HELP = """cmux-safe-mcp — only the safe parts of cmux, as an MCP server
@@ -1481,8 +1490,8 @@ Add it to your MCP client:
 
 
 def main(argv):
-    if argv[1:] == ["check"]:
-        return check()
+    if argv[1:] in (["check"], ["check", "-v"]):
+        return check(verbose=argv[2:] == ["-v"])
     if argv[1:] in (["--version"], ["version"]):
         print(f"cmux-safe-mcp {VERSION}")
         return 0

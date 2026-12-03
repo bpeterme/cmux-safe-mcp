@@ -927,22 +927,28 @@ class LevelTests(Base):
         self.assertIn("cannot type into terminals or read them", m.instructions(m.load_config()))
         p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
                            env=os.environ)
-        self.assertIn("trust = screens: ignored at level = team", p.stdout)
+        self.assertIn("level team", p.stdout)
+        self.assertIn("trust = is ignored below level = trust", p.stdout)
         self.assertNotIn("⚠", p.stdout)
 
-    def test_check_prints_the_level_and_each_trusted_risk(self):
+    def check(self, *flags):
+        return subprocess.run([sys.executable, SCRIPT, "check", *flags], capture_output=True, text=True,
+                              timeout=30, env=os.environ).stdout
+
+    def test_check_is_short_and_names_the_trusted_groups(self):
         self.write_config(settings="allow = panes\n[commands]\nworker = cbox")
-        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
-                           env=os.environ)
-        self.assertIn("level: team", p.stdout)
-        self.assertIn("replace it with level = team", p.stdout)
+        out = self.check()
+        self.assertIn("✔ ready: level team", out)
+        self.assertIn("replace allow = panes with level = team", out)
         self.write_config(settings="level = trust\ntrust = screens, urls\n[commands]\nworker = cbox")
-        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
-                           env=os.environ)
-        self.assertIn("level: trust", p.stdout)
-        self.assertIn("⚠ trust = screens", p.stdout)
-        self.assertIn("⚠ trust = urls", p.stdout)
-        self.assertNotIn("trust = history", p.stdout)
+        out = self.check()
+        self.assertLessEqual(len(out.splitlines()), 4, out)
+        self.assertIn("⚠ the agent may also read any terminal and open web pages", out)
+        self.assertNotIn("cmux_list", out)
+        out = self.check("-v")
+        self.assertIn("⚠ screens: " + m.TRUST_RISKS["screens"], out)
+        self.assertNotIn("history:", out)
+        self.assertIn("cmux_list", out)
 
 
 class ConfigTests(Base):
@@ -1005,7 +1011,7 @@ class ProtocolTests(Base):
         p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
                            env=os.environ)
         self.assertEqual(p.returncode, 0, p.stdout)
-        self.assertIn("cmux answers: 2 workspaces", p.stdout)
+        self.assertIn("2 workspaces", p.stdout)
 
 
 class TipsTests(Base):
@@ -1083,14 +1089,14 @@ class TipsTests(Base):
 
     def test_check_shows_the_tips_agents_see(self):
         self.tips("cmux_notify =\n")
-        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+        p = subprocess.run([sys.executable, SCRIPT, "check", "-v"], capture_output=True, text=True, timeout=30,
                            env=os.environ)
         self.assertIn("tips: what agents see", p.stdout)
-        self.assertIn("    cmux_log: " + m.TIPS["cmux_log"], p.stdout)
+        self.assertIn("  cmux_log: " + m.TIPS["cmux_log"], p.stdout)
         self.assertNotIn("cmux_notify:", p.stdout)
         self.write_config()
         self.tips("all = off\n")
-        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
+        p = subprocess.run([sys.executable, SCRIPT, "check", "-v"], capture_output=True, text=True, timeout=30,
                            env=os.environ)
         self.assertIn("tips: none ([tips] all = off)", p.stdout)
 

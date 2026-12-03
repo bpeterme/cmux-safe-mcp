@@ -119,8 +119,8 @@ the pane tool that uses that call needs a fix.
 ## Checklist for the levels (dev-branch test)
 
 Set `level = trust` and `trust = screens, messages, urls, history, activity` in
-the settings, keep your `[commands]`, run `cmux-safe-mcp check` (each group has
-a ⚠ line), then start a new agent session in a cmux workspace whose folder is a
+the settings, keep your `[commands]`, run `cmux-safe-mcp check` (it names all
+five in one ⚠ line), then start a new agent session in a cmux workspace whose folder is a
 git repo with a markdown file and an open PR. Ask the agent to call each tool
 and compare:
 

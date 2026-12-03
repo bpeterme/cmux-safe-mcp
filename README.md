@@ -210,7 +210,7 @@ Any tool may get a tip; tools you don't list keep the shipped one. `all = off`
 (alone in the section) turns every tip off. In `[tips]`, `#` is part of the
 tip: put comments on their own line. Agents get the tips in the server's
 instructions, which they always see, and at the end of each tool's
-description. `cmux-safe-mcp check` prints the tips agents see.
+description. `cmux-safe-mcp check -v` prints the tips agents see.
 
 ## Which workspace is "its own"?
 
