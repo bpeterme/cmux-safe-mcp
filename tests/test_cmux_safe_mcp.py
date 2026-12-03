@@ -866,7 +866,7 @@ class TrustTests(Base):
     def test_browser_opens_only_web_addresses(self):
         self.call("cmux_browser_open", {"url": "https://example.com/a?b=c"})
         self.assertEqual(self.argv("browser"), [["browser", "open", "https://example.com/a?b=c", "--workspace",
-                                                 "workspace:1", "--surface", "surface:7", "--focus", "false"]])
+                                                 "workspace:1", "--focus", "false"]])
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://a b", "--help", "surface:3"]:
             self.refused("cmux_browser_open", {"url": bad})
 

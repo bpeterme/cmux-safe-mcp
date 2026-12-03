@@ -54,7 +54,7 @@ trust = screens, urls
 |-------|-------|----------|
 | `screens` | `cmux_screen_read` (any terminal), `cmux_screenshot` (the front cmux window) | Whatever is on screen: tokens, `env` output, other projects' work |
 | `messages` | `cmux_agent_message`, `cmux_agent_inbox` | It can talk an agent with more rights into doing something |
-| `urls` | `cmux_browser_open` (a page next to its pane; no clicking, typing or reading it) | Data can leave your Mac in the address |
+| `urls` | `cmux_browser_open` (a page in a new browser pane; no clicking, typing or reading it) | Data can leave your Mac in the address |
 | `history` | `cmux_history` (cmux's agent sessions, and a search in them) | Other agents' transcripts |
 | `activity` | `cmux_activity` (all processes, all notifications, recent cmux events) | Process names, other projects' notification text |
 

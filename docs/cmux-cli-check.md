@@ -36,7 +36,7 @@ below. The tests pin them with a fake cmux (`PaneTests` in
 | `cmux_screenshot` | `shot --format png --max-width 1600 --out <temp file>`; the server reads and deletes the file |
 | `cmux_agent_message` | `agent message <ws> --from <own workspace title> -- <text>` |
 | `cmux_agent_inbox` | `agent inbox --surface <own> [--mark-read]` |
-| `cmux_browser_open` | `browser open <http(s) url> --workspace <ws> --surface <own> --focus false` |
+| `cmux_browser_open` | `browser open <http(s) url> --workspace <ws> --focus false` (no `--surface`: cmux browser loads the URL into that surface, and a terminal is no browser) |
 | `cmux_history` | `vault sessions --limit <n>`; `vault search <query> --limit <n>` |
 | `cmux_activity` | `top --all --processes`; `list-notifications`; `events --limit 100 --timeout 2 --no-ack --no-heartbeat` |
 | `cmux_move` | `list-workspaces --json` (pinned ones are refused), then `reorder-workspace --workspace <ws> --index <0-999>` |
@@ -141,7 +141,7 @@ and compare:
 | `cmux_screenshot` | the agent sees a picture of the front cmux window; no file left in `$TMPDIR` |
 | `cmux_agent_message` to a workspace running an agent | the message arrives there |
 | `cmux_agent_inbox` | messages sent to this session |
-| `cmux_browser_open` url `https://example.com` | a browser pane right of this session's pane, not focused |
+| `cmux_browser_open` url `https://example.com` | a new browser pane in this workspace, not focused |
 | `cmux_history`, then query = a word from an old session | session list; matches |
 | `cmux_activity` processes, notifications, events | each returns within a few seconds; events: the events of those 2 seconds, or "no events in the last 2 seconds" |
 | `cmux_window_new`, then any own-workspace tool (e.g. `cmux_log`) | still works while the new window is in front |

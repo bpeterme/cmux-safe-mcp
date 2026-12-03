@@ -1170,17 +1170,15 @@ URL_RE = re.compile(r"^https?://[^\s\x00-\x1f\x7f]{1,2000}$")
 
 
 def tool_browser_open(cfg, args):
-    """trust = urls: opens a web page in cmux's browser next to this session's pane.
+    """trust = urls: opens a web page in a new cmux browser pane in this session's workspace.
     No browser automation: the agent can't click, type or read the page."""
     url = args.get("url")
     if not isinstance(url, str) or not URL_RE.match(url):
         raise Refused("url must be one http:// or https:// address without spaces")
     own = own_or_refuse(cfg)
-    try:
-        near = ["--surface", own_surface()]
-    except Refused:
-        near = []
-    cmux(cfg, ["browser", "open", url, "--workspace", own, *near, "--focus", "false"])
+    # No --surface: cmux browser takes it as the browser to load the URL in, not
+    # the pane to open next to (seen on the Mac 2026-12-03).
+    cmux(cfg, ["browser", "open", url, "--workspace", own, "--focus", "false"])
     return {"opened": url}
 
 
@@ -1303,8 +1301,8 @@ TOOLS = [
      "delivers it when that agent can take it.", dict(WS, text={"type": "string"}), ["workspace", "text"]),
     ("cmux_agent_inbox", tool_agent_inbox, "Messages other agents sent to this session.",
      {"mark_read": {"type": "boolean"}}, []),
-    ("cmux_browser_open", tool_browser_open, "Opens a web page in cmux's browser next to this session's pane, "
-     "for the user to look at.", {"url": {"type": "string"}}, ["url"]),
+    ("cmux_browser_open", tool_browser_open, "Opens a web page in a new cmux browser pane in this session's "
+     "workspace, for the user to look at.", {"url": {"type": "string"}}, ["url"]),
     ("cmux_history", tool_history, "Agent sessions cmux keeps (newest first), or a search in them.",
      {"query": {"type": "string"}, "limit": {"type": "integer", "description": "1 to 100, default 20"}}, []),
     ("cmux_activity", tool_activity, "Processes in all workspaces, all cmux notifications, or recent cmux "
