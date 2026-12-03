@@ -118,7 +118,7 @@ the pane tool that uses that call needs a fix.
 
 ## Checklist for the permissions (dev-branch test)
 
-Run `cmux-safe-mcp setup` in a Mac terminal and tick all nine boxes (helpers
+Run `csafe setup` in a Mac terminal and tick all nine boxes (helpers
 asks for a command: `cbox`). Enter saves and runs check: five risky ones in one
 ⚠ line. Then start a new agent session in a cmux workspace. When its folder
 holds several repos, give `repo` (e.g. `cmux-safe-mcp`) to `cmux_pr`,
@@ -147,7 +147,7 @@ compare:
 | `cmux_activity` processes, notifications, events | each returns within a few seconds; events: the events of those 2 seconds, or "no events in the last 2 seconds" |
 | `cmux_window_new`, then any own-workspace tool (e.g. `cmux_log`) | still works while the new window is in front |
 
-Then untick everything in `cmux-safe-mcp setup`: a new session has only the
+Then untick everything in `csafe setup`: a new session has only the
 nine always-on tools (`cmux_notify`, `cmux_status`, `cmux_progress`,
 `cmux_log`, `cmux_tab_rename`, `cmux_todo`, `cmux_pr`, `cmux_flash`,
 `cmux_usage`).

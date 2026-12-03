@@ -4,7 +4,7 @@
 [settings]
 folder  = ~/Workspace            # where repos go (default: ~/Workspace)
 # command = cbox                 # run in each workspace cmux_open opens (e.g. cbox, claude)
-# allow   = organize             # what the agent may do (easiest: cmux-safe-mcp setup); default: organize
+# allow   = organize             # what the agent may do (easiest: csafe setup); default: organize
 #                                #   organize:  see and organize your workspaces
 #                                #   show:      show you files and code changes next to it
 #                                #   helpers:   start helper agents in panes beside it ([commands])

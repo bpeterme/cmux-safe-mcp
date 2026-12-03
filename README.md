@@ -24,7 +24,7 @@ workspace ref, a title, a color.
 ## What the agent may do
 
 ```sh
-cmux-safe-mcp setup
+csafe setup
 ```
 
 ```
@@ -53,7 +53,7 @@ Type a number to change it, Enter to save:
 ```
 
 What is ticked is exactly what is allowed. Enter saves and runs
-`cmux-safe-mcp check`. Setup also creates the settings file the first time,
+`csafe check`. Setup also creates the settings file the first time,
 and writes through a link (e.g. into your dotfiles): the link stays.
 
 In the settings file the boxes are one line, e.g.
@@ -110,8 +110,11 @@ Tools). There are no other dependencies; the server is one file.
 ```sh
 brew tap bpeterme/cmux-safe-mcp
 brew install bpeterme/cmux-safe-mcp/cmux-safe-mcp
-cmux-safe-mcp version
+csafe version
 ```
+
+`csafe` is the short name Homebrew adds for `cmux-safe-mcp`: use it for
+`setup`, `check` and `help`. MCP clients start the full name.
 
 ### Manual
 
@@ -119,6 +122,7 @@ cmux-safe-mcp version
 curl -fsSL -o ~/.local/bin/cmux-safe-mcp \
   https://raw.githubusercontent.com/bpeterme/cmux-safe-mcp/main/cmux-safe-mcp
 chmod +x ~/.local/bin/cmux-safe-mcp
+ln -s cmux-safe-mcp ~/.local/bin/csafe     # the short name
 ```
 
 With a manual install, use the full path (`/Users/<you>/.local/bin/cmux-safe-mcp`)
@@ -130,7 +134,7 @@ in your MCP entries to plain `cmux-safe-mcp`.
 
 ### 1. Settings
 
-Run `cmux-safe-mcp setup`: it asks for everything and creates
+Run `csafe setup`: it asks for everything and creates
 `~/.config/cmux-safe-mcp/config`. Or write it yourself (see
 [`config.example`](config.example)):
 
@@ -187,7 +191,7 @@ then uses the saved password by itself.
 Check from a terminal that is *not* cmux (e.g. Terminal.app):
 
 ```sh
-cmux-safe-mcp check
+csafe check
 ```
 
 ### 3. Add it to your MCP client
@@ -219,7 +223,7 @@ Any tool may get a tip; tools you don't list keep the shipped one. `all = off`
 (alone in the section) turns every tip off. In `[tips]`, `#` is part of the
 tip: put comments on their own line. Agents get the tips in the server's
 instructions, which they always see, and at the end of each tool's
-description. `cmux-safe-mcp check -v` prints the tips agents see.
+description. `csafe check -v` prints the tips agents see.
 
 ## Which workspace is "its own"?
 

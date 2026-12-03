@@ -12,7 +12,7 @@ without cbox, and nothing in it may depend on cbox.
 ## Safety rules — never weaken without the user's explicit OK
 
 1. **Permissions decide what an agent may do** (`allow =`, ticked in
-   `cmux-safe-mcp setup`; see `PERMISSIONS` and `docs/plans/setup.md`; OK'd by
+   `csafe setup`; see `PERMISSIONS` and `docs/plans/setup.md`; OK'd by
    the user 2026-12-04, replacing the five levels). Every tool has an entry in
    `TOOL_PERMISSIONS`: `None` (always on: only the session's own sidebar entry
    and own tab) or the one permission it needs. Each permission stands alone:

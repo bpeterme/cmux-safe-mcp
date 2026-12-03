@@ -2,7 +2,7 @@
 """cmux-safe-mcp — an MCP server with only the safe parts of cmux.
 
 Lets an agent you don't want at your keyboard work with cmux, as far as the
-user allows (cmux-safe-mcp setup, or allow = in the settings): always its own
+user allows (csafe setup, or allow = in the settings): always its own
 sidebar entry (notify, status, progress, log), and what the user ticks:
 organize workspaces, show files and changes, helper panes running a command the
 user named, close workspaces, and the riskier terminals, messages, web,
@@ -13,8 +13,8 @@ Made for agents in containers (e.g. cbox, whose host MCP relay runs it on the
 Mac), and useful for any MCP client. Settings: ~/.config/cmux-safe-mcp/config.
 
   cmux-safe-mcp          MCP server on stdin/stdout
-  cmux-safe-mcp setup    what the agent may do, and where, in a menu
-  cmux-safe-mcp check    tests the settings and the connection to cmux (-v: the details)
+  csafe setup    what the agent may do, and where, in a menu
+  csafe check    tests the settings and the connection to cmux (-v: the details)
 """
 import base64, configparser, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from fnmatch import fnmatchcase
@@ -41,7 +41,7 @@ STATUS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
 SURFACE_RE = re.compile(r"^(surface:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                         r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
 COMMAND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-# What the agent may do, ticked in cmux-safe-mcp setup or listed in allow =
+# What the agent may do, ticked in csafe setup or listed in allow =
 # (docs/plans/setup.md). Each stands alone; notify, status, progress, log and
 # the rest of its own sidebar entry are always on.
 PERMISSIONS = ("organize", "show", "helpers", "close", "terminals", "messages", "web", "history", "programs")
@@ -126,7 +126,7 @@ def load_config(path=None):
     cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#",), delimiters=("=",))
     try:
         if not cp.read(path):
-            raise Refused(f"no settings file: create {tilde(path)} (see: cmux-safe-mcp --help)")
+            raise Refused(f"no settings file: create {tilde(path)} (easiest: csafe setup)")
     except configparser.Error as e:
         raise Refused(f"{tilde(path)} is not valid: {e}")
     s = dict(cp["settings"]) if cp.has_section("settings") else {}
@@ -136,7 +136,7 @@ def load_config(path=None):
     allow = set(s.get("allow", "").replace(",", " ").split()) if "allow" in s else set(DEFAULT_ALLOW)
     if allow - set(PERMISSIONS):
         raise Refused(f"[settings] allow = {', '.join(sorted(allow - set(PERMISSIONS)))} is unknown "
-                      f"(known: {', '.join(PERMISSIONS)}; easiest: cmux-safe-mcp setup)")
+                      f"(known: {', '.join(PERMISSIONS)}; easiest: csafe setup)")
     folder = os.path.expanduser(s.get("folder", DEFAULT_FOLDER))
     if not os.path.isabs(folder):
         raise Refused("[settings] folder must be an absolute path, e.g. folder = ~/Workspace")
@@ -159,7 +159,7 @@ def load_config(path=None):
     if not 50 <= lead_width <= 90:
         raise Refused("[settings] lead_width must be a number from 50 to 90 (percent of the window)")
     if "helpers" in allow and not commands:
-        raise Refused("helpers needs a command for the panes: run cmux-safe-mcp setup, or add [commands] worker = cbox")
+        raise Refused("helpers needs a command for the panes: run csafe setup, or add [commands] worker = cbox")
     sources = []
     for name in cp.sections():
         if name in ("settings", "commands", "tips"):
@@ -1448,7 +1448,7 @@ def check(verbose=False, say=print):
     if os.environ.get("CMUX_WORKSPACE_ID"):
         say("ℹ run this from a terminal outside cmux too: cbox's relay runs outside cmux")
     if not verbose:
-        say("  details: cmux-safe-mcp check -v")
+        say("  details: csafe check -v")
         return 0
     say(f"\nsettings: {tilde(config_path())}; repos go to {tilde(cfg['folder'])}")
     for n, src in cfg["sources"]:
@@ -1466,7 +1466,7 @@ def check(verbose=False, say=print):
     return 0
 
 
-# --- cmux-safe-mcp setup: one menu for what the agent may do, and where ----------
+# --- csafe setup: one menu for what the agent may do, and where ----------
 #
 # Saving edits only the lines setup owns, so comments, [tips] and the rest stay.
 
@@ -1644,7 +1644,7 @@ def edit_row(state, key, ask, say):
 
 
 def setup_cmd(ask=input, say=print, clear=lambda: None):
-    """cmux-safe-mcp setup: one screen; a number switches a permission or asks
+    """csafe setup: one screen; a number switches a permission or asks
     for a setting, Enter saves and runs check."""
     path = config_path()
     try:
@@ -1692,13 +1692,13 @@ def setup_cmd(ask=input, say=print, clear=lambda: None):
     return check(say=say)
 
 
-HELP = """cmux-safe-mcp - only the safe parts of cmux, as an MCP server
+HELP = """csafe (cmux-safe-mcp) - only the safe parts of cmux, as an MCP server
 
 Usage:
-  cmux-safe-mcp setup                 Set up what the agent may do, and where
-  cmux-safe-mcp check [-v]            Test the settings and the connection to cmux (-v: details)
-  cmux-safe-mcp version               Show version
-  cmux-safe-mcp help                  This help
+  csafe setup                         Set up what the agent may do, and where
+  csafe check [-v]                    Test the settings and the connection to cmux (-v: details)
+  csafe version                       Show version
+  csafe help                          This help
 
 Settings: {path} (all options: README)
 """

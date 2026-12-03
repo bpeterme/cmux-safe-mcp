@@ -9,7 +9,7 @@ said nothing to a user, and `trust =` added a second idea on top.
 One command sets everything up, in words anyone understands:
 
 ```
-$ cmux-safe-mcp setup
+$ csafe setup
 
 What may the agent do in cmux?
 Always on: notify you and show its progress in its own sidebar entry.
@@ -73,10 +73,10 @@ changing settings, browser automation, ssh.
 
 ```
 Usage:
-  cmux-safe-mcp setup                 Set up what the agent may do, and where
-  cmux-safe-mcp check [-v]            Test the settings and the connection to cmux (-v: details)
-  cmux-safe-mcp version               Show version
-  cmux-safe-mcp help                  This help
+  csafe setup                         Set up what the agent may do, and where
+  csafe check [-v]                    Test the settings and the connection to cmux (-v: details)
+  csafe version                       Show version
+  csafe help                          This help
 
 Settings: ~/.config/cmux-safe-mcp/config (all options: README)
 ```

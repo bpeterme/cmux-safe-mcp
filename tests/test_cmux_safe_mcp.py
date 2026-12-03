@@ -938,9 +938,9 @@ class PermissionTests(Base):
 
     def test_unknown_names_say_how_to_fix(self):
         for settings, want in [("allow = everything", "allow = everything is unknown"),
-                               ("allow = panes", "easiest: cmux-safe-mcp setup"),
+                               ("allow = panes", "easiest: csafe setup"),
                                ("level = trust", "[settings] level is unknown"),
-                               ("allow = helpers", "run cmux-safe-mcp setup")]:
+                               ("allow = helpers", "run csafe setup")]:
             self.write_config(settings=settings)
             with self.assertRaises(m.Refused) as cm:
                 m.load_config()
@@ -1147,7 +1147,7 @@ class ProtocolTests(Base):
         for arg in ("help", "--help", "-h"):
             p = subprocess.run([sys.executable, SCRIPT, arg], capture_output=True, text=True, timeout=30, env=os.environ)
             self.assertEqual(p.returncode, 0)
-            for want in ("cmux-safe-mcp setup ", "cmux-safe-mcp check [-v]", "Settings: "):
+            for want in ("csafe setup ", "csafe check [-v]", "Settings: "):
                 self.assertIn(want, p.stdout)
             self.assertNotIn("[settings]", p.stdout)
         p = subprocess.run([sys.executable, SCRIPT, "bogus"], capture_output=True, text=True, timeout=30, env=os.environ)
@@ -1287,6 +1287,12 @@ class VersionTests(Base):
         for line in ('  license "MIT"', head_test):
             self.assertEqual(formula.count(line), 1, line)
             self.assertIn(line, release)
+
+    def test_formula_installs_the_short_name(self):
+        with open(os.path.join(ROOT, "Formula", "cmux-safe-mcp.rb")) as f:
+            formula = f.read()
+        self.assertIn('bin.install_symlink "cmux-safe-mcp" => "csafe"', formula)
+        self.assertIn("csafe setup", formula)
 
     def test_unreleased_source_says_dev(self):
         self.assertEqual(self.version_of(SCRIPT), "cmux-safe-mcp dev")
