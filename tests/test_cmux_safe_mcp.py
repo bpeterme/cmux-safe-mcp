@@ -1141,6 +1141,16 @@ class ProtocolTests(Base):
         self.assertTrue(out[0]["result"]["isError"])
         self.assertIn("bogus is unknown", out[0]["result"]["content"][0]["text"])
 
+    def test_help_lists_the_commands_and_levels(self):
+        for arg in ("help", "--help", "-h"):
+            p = subprocess.run([sys.executable, SCRIPT, arg], capture_output=True, text=True, timeout=30, env=os.environ)
+            self.assertEqual(p.returncode, 0)
+            for want in ("cmux-safe-mcp level ", "cmux-safe-mcp check [-v]", "5 trust    + extras you pick",
+                         "Extras for 5: screens, messages, urls, history, activity"):
+                self.assertIn(want, p.stdout)
+        p = subprocess.run([sys.executable, SCRIPT, "bogus"], capture_output=True, text=True, timeout=30, env=os.environ)
+        self.assertEqual(p.returncode, 2)
+
     def test_check_command(self):
         p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
                            env=os.environ)
