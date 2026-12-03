@@ -27,7 +27,7 @@ FAKE_CMUX = textwrap.dedent("""\
     with open(os.path.join(here, "cmux.log"), "a") as f:
         f.write(json.dumps({"argv": sys.argv[1:], "ws": os.environ.get("CMUX_WORKSPACE_ID"),
                             "sf": os.environ.get("CMUX_SURFACE_ID"),
-                            "quiet": os.environ.get("CMUX_QUIET")}) + "\\n")
+                            "quiet": os.environ.get("CMUX_QUIET"), "cwd": os.getcwd()}) + "\\n")
     if os.path.exists(os.path.join(here, "cmux.fail")):
         sys.stderr.write("Error: ERROR: Access denied - only processes started inside cmux can connect\\n")
         sys.exit(1)
@@ -156,8 +156,9 @@ class ListTests(Base):
     def test_cmux_gets_no_caller_workspace_and_is_quiet(self):
         os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
         self.call("cmux_list")
-        self.assertEqual(self.calls()[0], {"argv": ["list-workspaces", "--json"], "ws": None, "sf": None,
-                                            "quiet": "1"})
+        first = self.calls()[0]
+        first.pop("cwd")
+        self.assertEqual(first, {"argv": ["list-workspaces", "--json"], "ws": None, "sf": None, "quiet": "1"})
 
     def test_refused_socket_access_says_what_to_do(self):
         open(os.path.join(self.t, "cmux.fail"), "w").close()
@@ -332,6 +333,64 @@ class OwnWorkspaceTests(Base):
         self.refused("cmux_status", {"key": "a b", "value": "x"})
         self.refused("cmux_log", {"message": "two\nlines"})
         self.refused("cmux_log", {"message": "--level error"})
+
+    def test_tab_rename_renames_the_own_tab(self):
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        os.environ["CMUX_SURFACE_ID"] = "surface:7"
+        self.assertEqual(self.call("cmux_tab_rename", {"title": "fix login"}), {"tab": "surface:7", "title": "fix login"})
+        self.assertEqual(self.calls()[-1]["argv"],
+                         ["rename-tab", "--workspace", "workspace:1", "--surface", "surface:7", "fix login"])
+        self.refused("cmux_tab_rename", {"title": "--title x"})
+        self.assertIn("not a pane this session opened", self.refused("cmux_tab_rename", {"title": "x", "pane": "surface:3"}))
+        os.environ.pop("CMUX_SURFACE_ID")
+        self.assertIn("pane is unknown", self.refused("cmux_tab_rename", {"title": "x"}))
+
+    def own_folder(self):
+        folder = os.path.realpath(os.path.join(self.t, "own"))
+        os.makedirs(folder, exist_ok=True)
+        self.set_list([workspace("workspace:1", "Project A", folder, wid=OWN_ID),
+                       workspace("workspace:2", "Project B", "/somewhere/b")])
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        return folder
+
+    def test_todo_acts_on_the_own_checklist_and_never_clears_it(self):
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        self.call("cmux_todo", {"action": "add", "text": "write tests"})
+        self.call("cmux_todo", {"action": "start", "item": 1})
+        self.call("cmux_todo", {"action": "check", "item": 1})
+        self.call("cmux_todo", {"action": "rm", "item": 2})
+        self.assertEqual(self.call("cmux_todo", {"action": "list"})["todo"], "OK")
+        own = ["--workspace", "workspace:1"]
+        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] == "todo"], [
+            ["todo", "add", "--origin", "agent"] + own + ["--", "write tests"],
+            ["todo", "start"] + own + ["1"], ["todo", "check"] + own + ["1"], ["todo", "rm"] + own + ["2"],
+            ["todo", "list"] + own])
+        self.assertIn("action must be one of", self.refused("cmux_todo", {"action": "clear"}))
+        self.assertIn("item must be", self.refused("cmux_todo", {"action": "check", "item": 0}))
+        self.assertIn("item must be", self.refused("cmux_todo", {"action": "check", "item": "1"}))
+        self.refused("cmux_todo", {"action": "add", "text": "--state completed"})
+        self.refused("cmux_todo", {"action": "add", "text": "x", "item": 1})
+
+    def test_pr_runs_in_the_own_folder_with_a_number_only(self):
+        folder = self.own_folder()
+        self.call("cmux_pr", {"number": 12})
+        self.call("cmux_pr", {"number": None})
+        prs = [c for c in self.calls() if c["argv"][0] == "pr"]
+        self.assertEqual([c["argv"] for c in prs], [["pr", "12", "--workspace", "workspace:1"],
+                                                     ["pr", "clear", "--workspace", "workspace:1"]])
+        self.assertEqual(os.path.realpath(prs[0]["cwd"]), folder)
+        for bad in ["12", "https://example.com/x", 0, True]:
+            self.assertIn("number must be", self.refused("cmux_pr", {"number": bad}))
+
+    def test_flash_and_usage_stay_in_the_own_workspace(self):
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        os.environ["CMUX_SURFACE_ID"] = "surface:7"
+        self.call("cmux_flash")
+        self.call("cmux_usage")
+        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] in ("trigger-flash", "top")], [
+            ["trigger-flash", "--workspace", "workspace:1", "--surface", "surface:7"],
+            ["top", "--workspace", "workspace:1"]])
+        self.assertIn("not a pane this session opened", self.refused("cmux_flash", {"pane": "surface:3"}))
 
     def test_close_is_opt_in_and_never_the_own_workspace(self):
         self.assertIn("unknown tool", self.refused("cmux_close", {"workspace": "workspace:2"}))
@@ -579,6 +638,14 @@ class PaneTests(Base):
         self.assertEqual(len(self.calls()), n)
         self.call("cmux_pane_send", {"pane": p, "text": "dir C:\\Users"})  # other backslashes pass
         self.assertEqual(self.argv("send")[-1][-1], "dir C:\\Users")
+
+    def test_tab_rename_of_an_own_pane_keeps_the_label(self):
+        ref = self.call("cmux_pane_open", {"command": "worker", "label": "a"})["pane"]
+        self.call("cmux_tab_rename", {"title": "b", "pane": ref})
+        self.assertEqual(self.argv("rename-tab")[-1], ["rename-tab", "--workspace", "workspace:1", "--surface", ref, "b"])
+        self.assertEqual(self.call("cmux_pane_list")["panes"][0]["label"], "b")
+        os.environ["CMUX_SURFACE_ID"] = "surface:8"
+        self.assertIn("not a pane this session opened", self.refused("cmux_tab_rename", {"title": "x", "pane": ref}))
 
     def test_close_of_a_pane_that_is_already_gone(self):
         p = self.call("cmux_pane_open", {"command": "worker"})["pane"]

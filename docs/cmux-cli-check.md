@@ -21,6 +21,11 @@ below. The tests pin them with a fake cmux (`PaneTests` in
 | `cmux_pane_close` | `close-surface --workspace <ws> --surface <p> --force` |
 | `cmux_pane_focus` | `list-panes --workspace <ws> --json` to find the pane `pane:N` that holds `<p>`, then `focus-pane --workspace <ws> --pane <pane:N>` |
 | `cmux_pane_resize` | the same lookup; `wider`/`taller`: `resize-pane --workspace <ws> --pane <pane:N> -L` (or `-U`) when it has a left (top) border, else `-R` (`-D`); `narrower`/`shorter`: the same border, but the pane across it grows toward it (`-R`/`-D` on the pane left of or above it, `-L`/`-U` on the one right of or below it); `--amount <1-2000>`; then `list-panes` again for the new size |
+| `cmux_todo` | `todo add --origin agent --workspace <ws> -- <text>`; `todo start\|check\|uncheck\|rm --workspace <ws> <n>`; `todo list --workspace <ws>` |
+| `cmux_pr` | `pr <n> --workspace <ws>`, run in the workspace's folder (cmux calls `gh` there); `pr clear --workspace <ws>` |
+| `cmux_flash` | `trigger-flash --workspace <ws> --surface <own or p>` |
+| `cmux_usage` | `top --workspace <ws>` (no `--processes`) |
+| `cmux_tab_rename` | `rename-tab --workspace <ws> --surface <own or p> <title>` |
 | `cmux_move` | `list-workspaces --json` (pinned ones are refused), then `reorder-workspace --workspace <ws> --index <0-999>` |
 | (every pane tool) | `read-screen --workspace <ws> --surface <p> --lines 1` to see if a pane still exists |
 

@@ -75,6 +75,8 @@ TIPS = {
                 "lines, and don't repeat what cmux_status shows: only the user can clear the log.",
     "cmux_notify": "Once per occasion, and only when the task is done or you need the user's input; not for "
                    "progress.",
+    "cmux_todo": "Only for a checklist the user asked for, or your own steps of a long task; leave the "
+                 "user's items alone.",
     "cmux_pane_open": "Close the panes you opened (cmux_pane_close) when their task is done: nobody else can.",
 }
 TIP_MAX = 300
@@ -250,7 +252,7 @@ def tilde(path):
 
 # --- cmux -----------------------------------------------------------------------
 
-def cmux(cfg, args):
+def cmux(cfg, args, cwd=None):
     """Output of the cmux CLI with args, as a list (never a shell). The caller's
     workspace and surface are dropped from the environment, so nothing targets
     a workspace by default: every command names its workspace."""
@@ -262,7 +264,7 @@ def cmux(cfg, args):
            if not k.startswith("CMUX_") or k in ("CMUX_SOCKET_PATH", "CMUX_SOCKET_PASSWORD")}
     env["CMUX_QUIET"] = "1"
     try:
-        p = subprocess.run([exe] + args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run([exe] + args, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
         raise Refused(f"cmux did not run: {e.__class__.__name__}")
@@ -560,6 +562,19 @@ def own_or_refuse(cfg):
     return own
 
 
+def own_folder(cfg):
+    """(own workspace ref, its folder resolved): the folder the show tools and
+    cmux pr may work in."""
+    items = workspaces(cfg)
+    own = own_workspace(items)
+    if not own:
+        raise Refused("this session's workspace is unknown: start the agent (or cbox) from a cmux terminal")
+    folder = next((w.get("current_directory") for w in items if w.get("ref") == own), None)
+    if not folder or not os.path.isdir(folder):
+        raise Refused("this session's workspace has no folder cmux knows of")
+    return own, os.path.realpath(folder)
+
+
 def tool_notify(cfg, args):
     title, body = text_arg(args, "title", 100), text_arg(args, "body", 500, required=False)
     own = own_or_refuse(cfg)
@@ -598,6 +613,85 @@ def tool_log(cfg, args):
     own = own_or_refuse(cfg)
     cmux(cfg, ["log", "--workspace", own, message])
     return {"workspace": own, "logged": message}
+
+
+TODO_ACTIONS = ("add", "check", "uncheck", "start", "rm", "list")
+
+
+def tool_todo(cfg, args):
+    """The checklist in this session's sidebar entry. No clear: it would also wipe the user's items."""
+    act = args.get("action")
+    if act not in TODO_ACTIONS:
+        raise Refused(f"action must be one of: {', '.join(TODO_ACTIONS)}")
+    own = own_or_refuse(cfg)
+    if act == "list":
+        if args.get("text") is not None or args.get("item") is not None:
+            raise Refused("list takes no text or item")
+        return {"workspace": own, "todo": cmux(cfg, ["todo", "list", "--workspace", own])}
+    if act == "add":
+        text = text_arg(args, "text", 200)
+        if args.get("item") is not None:
+            raise Refused("add takes text, no item")
+        cmux(cfg, ["todo", "add", "--origin", "agent", "--workspace", own, "--", text])
+        return {"workspace": own, "added": text}
+    item = args.get("item")
+    if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 50:
+        raise Refused("item must be the item's number from 1 to 50, as cmux_todo list shows it")
+    if args.get("text") is not None:
+        raise Refused(f"{act} takes an item, no text")
+    cmux(cfg, ["todo", act, "--workspace", own, str(item)])
+    return {"workspace": own, act: item}
+
+
+def tool_pr(cfg, args):
+    """Links a pull request of the session's own repo in its sidebar entry. cmux
+    looks it up with the user's gh, in the own workspace's folder, so only that
+    repo's PRs (or its fork parent's) can be linked."""
+    number = args.get("number")
+    if number is None:
+        own = own_or_refuse(cfg)
+        cmux(cfg, ["pr", "clear", "--workspace", own])
+        return {"workspace": own, "pr": None}
+    if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 10**9:
+        raise Refused("number must be the pull request's number, or null to clear")
+    own, folder = own_folder(cfg)
+    cmux(cfg, ["pr", str(number), "--workspace", own], cwd=folder)
+    return {"workspace": own, "pr": number}
+
+
+def tool_flash(cfg, args):
+    """Flashes this session's own tab, or a pane it opened, to draw the user's eye."""
+    if args.get("pane") is None:
+        ref, ws = own_surface(), own_or_refuse(cfg)
+    else:
+        ref, rec = owned_pane(cfg, args)
+        ws = rec["workspace"]
+    cmux(cfg, ["trigger-flash", "--workspace", ws, "--surface", ref])
+    return {"flashed": ref}
+
+
+def tool_usage(cfg, args):
+    """CPU and memory of this session's own workspace, without process lists."""
+    own = own_or_refuse(cfg)
+    return {"workspace": own, "usage": cmux(cfg, ["top", "--workspace", own])}
+
+
+def tool_tab_rename(cfg, args):
+    """Renames this session's own tab, or (pane given) the tab of a pane it opened."""
+    title = text_arg(args, "title", 60)
+    if args.get("pane") is None:
+        ref, ws = own_surface(), own_or_refuse(cfg)
+    else:
+        ref, rec = owned_pane(cfg, args)
+        ws = rec["workspace"]
+    cmux(cfg, ["rename-tab", "--workspace", ws, "--surface", ref, title])
+    if args.get("pane") is not None:
+        with Lock():
+            panes = load_panes()
+            if ref in panes:
+                panes[ref]["label"] = title
+                save_panes(panes)
+    return {"tab": ref, "title": title}
 
 
 def tool_close(cfg, args):
@@ -936,6 +1030,21 @@ TOOLS = [
      "value null.", {"value": {"type": ["number", "null"], "description": "0 to 1"}, "label": {"type": "string"}}, []),
     ("cmux_log", tool_log, "Adds one line to the log in this session's sidebar entry, e.g. a finished step.",
      {"message": {"type": "string"}}, ["message"]),
+    ("cmux_todo", tool_todo, "The checklist in this session's sidebar entry: add an item, check, uncheck or "
+     "start one (by its number), remove one, or list them.", {
+         "action": {"type": "string", "enum": list(TODO_ACTIONS)},
+         "text": {"type": "string", "description": "add: the item"},
+         "item": {"type": "integer", "description": "check, uncheck, start, rm: the item's number from list"}},
+     ["action"]),
+    ("cmux_pr", tool_pr, "Links a pull request of this session's repo in its sidebar entry, by number; null "
+     "clears it.", {"number": {"type": ["integer", "null"]}}, ["number"]),
+    ("cmux_flash", tool_flash, "Flashes this session's own tab, or a pane it opened, so the user looks there.",
+     {"pane": {"type": "string", "description": "a ref like surface:12 from cmux_pane_open (default: own tab)"}}, []),
+    ("cmux_usage", tool_usage, "CPU and memory use of this session's workspace, per pane.", {}, []),
+    ("cmux_tab_rename", tool_tab_rename, "Renames this session's own tab, or the tab of a pane this session "
+     "opened (pane).", {"title": {"type": "string"},
+                        "pane": {"type": "string", "description": "a ref like surface:12 from cmux_pane_open "
+                                 "(default: this session's own tab)"}}, ["title"]),
     ("cmux_close", tool_close, "Closes a workspace and ends whatever runs in it. Ask the user first.", WS, ["workspace"]),
     ("cmux_pane_open", tool_pane_open, "Opens a pane right of this session's that runs one of the user's named "
      "commands (e.g. another agent); more panes stack in that column. The pane closes when the command ends.", {
@@ -961,7 +1070,8 @@ TOOLS = [
 ]
 # The level each tool needs (LEVELS). Every tool has one: a test checks it.
 TOOL_LEVELS = {
-    **dict.fromkeys(("cmux_notify", "cmux_status", "cmux_progress", "cmux_log"), "signal"),
+    **dict.fromkeys(("cmux_notify", "cmux_status", "cmux_progress", "cmux_log", "cmux_tab_rename",
+                     "cmux_todo", "cmux_pr", "cmux_flash", "cmux_usage"), "signal"),
     **dict.fromkeys(("cmux_list", "cmux_open", "cmux_select", "cmux_move", "cmux_rename", "cmux_color",
                      "cmux_describe", "cmux_pin", "cmux_close"), "arrange"),
     **dict.fromkeys(("cmux_pane_open", "cmux_pane_list", "cmux_pane_send", "cmux_pane_key", "cmux_pane_read",
