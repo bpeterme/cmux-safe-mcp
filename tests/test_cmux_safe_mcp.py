@@ -950,13 +950,13 @@ class LevelTests(Base):
     def test_close_stays_an_add_on(self):
         self.assertNotIn("cmux_close", self.names("level = trust\ntrust = screens\n[commands]\nw = x"))
         self.assertIn("cmux_close", self.names("level = show\nallow = close"))
+        self.assertNotIn("cmux_close", self.names("level = signal\nallow = close"))  # like trust =: ignored below
 
     def test_trust_groups_must_be_named(self):
         for settings, want in [("level = everything", "level = everything is unknown"),
                                ("level = trust", "level = trust needs the groups"),
                                ("level = trust\ntrust = all", "trust = all is unknown"),
-                               ("level = show\nallow = panes", "allow = panes is the old name of level = team"),
-                               ("level = signal\nallow = close", "allow = close needs level = arrange")]:
+                               ("level = show\nallow = panes", "allow = panes is the old name of level = team")]:
             self.write_config(settings=settings)
             with self.assertRaises(m.Refused) as cm:
                 m.load_config()
@@ -990,6 +990,99 @@ class LevelTests(Base):
         self.assertIn("⚠ screens: " + m.TRUST_RISKS["screens"], out)
         self.assertNotIn("history:", out)
         self.assertIn("cmux_list", out)
+
+
+class LevelCommandTests(Base):
+    def run_level(self, args, answers=()):
+        said, answers = [], list(answers)
+        code = m.level_cmd(args, ask=lambda prompt: (said.append(prompt), answers.pop(0))[1], say=said.append)
+        return code, "\n".join(said)
+
+    def settings(self):
+        with open(os.environ["CMUX_SAFE_MCP_CONFIG"]) as f:
+            return f.read()
+
+    def test_menu_picks_a_level_and_keeps_the_rest_of_the_file(self):
+        with open(os.environ["CMUX_SAFE_MCP_CONFIG"], "a") as f:
+            f.write("# my comment\n")
+        code, out = self.run_level([], ["3"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 arrange  + see, open and label workspaces    ← now", out)
+        self.assertIn("✔ level show", out)
+        self.assertEqual(m.load_config()["level"], "show")
+        self.assertIn("# my comment", self.settings())
+        self.assertIn("[github]", self.settings())
+        code, out = self.run_level([], [""])  # Enter keeps it
+        self.assertEqual(m.load_config()["level"], "show")
+        self.assertEqual(self.settings().count("level ="), 1)
+
+    def test_trust_extras_are_toggled_by_number(self):
+        self.write_config(settings="[commands]\nworker = cbox")
+        code, out = self.run_level([], ["5", "1 3", "3 2", ""])
+        self.assertEqual(code, 0, out)
+        cfg = m.load_config()
+        self.assertEqual((cfg["level"], cfg["trust"]), ("trust", {"screens", "messages"}))
+        self.assertIn("✔ level trust: read any terminal, message other agents", out)
+        self.assertIn("1 [x] read any terminal", out)
+        code, out = self.run_level([], ["5", "1 2", ""])  # nothing left
+        self.assertEqual(code, 1)
+        self.assertIn("needs at least one extra", out)
+        self.assertEqual(m.load_config()["trust"], {"screens", "messages"})
+
+    def test_team_asks_for_a_pane_command_when_there_is_none(self):
+        code, out = self.run_level([], ["4", "cbox"])
+        self.assertEqual(code, 0, out)
+        cfg = m.load_config()
+        self.assertEqual((cfg["level"], cfg["commands"]), ("team", {"worker": "cbox"}))
+        self.write_config()
+        self.assertEqual(self.run_level(["team"])[0], 1)
+
+    def test_quick_switch_by_number_or_name_and_old_allow_panes_goes(self):
+        self.write_config(settings="allow = panes close\n[commands]\nworker = cbox")
+        self.assertEqual(self.run_level(["2"])[0], 0)
+        cfg = m.load_config()
+        self.assertEqual((cfg["level"], cfg["allow"], cfg["panes_alias"]), ("arrange", {"close"}, False))
+        self.assertEqual(self.run_level(["trust", "screens,", "urls"])[0], 0)
+        self.assertEqual(m.load_config()["trust"], {"screens", "urls"})
+        self.assertEqual(self.run_level(["signal"])[0], 0)
+        self.assertEqual(m.load_config()["trust"], {"screens", "urls"})  # kept, ignored below trust
+        for bad in (["9"], ["everything"], ["show", "screens"], ["trust", "all"]):
+            self.assertEqual(self.run_level(bad)[0], 1, bad)
+        self.write_config(settings="allow = panes\n[commands]\nworker = cbox")
+        self.run_level(["4"])
+        self.assertNotIn("allow", self.settings())
+
+    def test_a_linked_settings_file_stays_a_link(self):
+        real = os.path.join(self.t, "dotfiles", "config")
+        os.makedirs(os.path.dirname(real))
+        shutil.move(os.environ["CMUX_SAFE_MCP_CONFIG"], real)
+        os.chmod(real, 0o600)
+        os.symlink(real, os.environ["CMUX_SAFE_MCP_CONFIG"])
+        code, out = self.run_level(["3"])
+        self.assertEqual(code, 0, out)
+        self.assertTrue(os.path.islink(os.environ["CMUX_SAFE_MCP_CONFIG"]))
+        with open(real) as f:
+            self.assertIn("level = show", f.read())
+        self.assertEqual(os.stat(real).st_mode & 0o777, 0o600)
+        self.assertEqual(os.listdir(os.path.dirname(real)), ["config"])  # no temp file left
+
+    def test_a_broken_result_is_never_saved(self):
+        self.write_config(settings="bogus = 1")
+        before = self.settings()
+        code, out = self.run_level(["3"])
+        self.assertEqual(code, 1)
+        self.assertIn("not saved", out)
+        self.assertEqual(self.settings(), before)
+
+    def test_without_a_terminal_it_needs_a_level(self):
+        p = subprocess.run([sys.executable, SCRIPT, "level"], capture_output=True, text=True, timeout=30,
+                           env=os.environ, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("give a level", p.stdout)
+        p = subprocess.run([sys.executable, SCRIPT, "level", "1"], capture_output=True, text=True, timeout=30,
+                           env=os.environ, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertEqual(m.load_config()["level"], "signal")
 
 
 class ConfigTests(Base):

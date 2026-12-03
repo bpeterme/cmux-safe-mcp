@@ -148,3 +148,8 @@ and compare:
 
 Then set `level = signal`: the agent only sees the signal tools (`cmux_list` is
 gone).
+
+`cmux-safe-mcp level` in a Mac terminal: the menu marks the current level;
+pick 5, toggle extras by number, Enter saves. With the settings file linked
+into a dotfiles repo, `ls -l` still shows the link afterwards and `git diff` in
+the dotfiles repo shows the changed lines only.

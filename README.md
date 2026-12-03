@@ -24,8 +24,13 @@ workspace ref, a title, a color.
 
 ## Levels
 
-You choose how far the agent may go, in one line of the settings. Each level
-adds to the one before:
+You choose how far the agent may go. Each level adds to the one before.
+Pick it in a menu, which also writes it into your settings (through a link,
+e.g. into your dotfiles, the link stays):
+
+```sh
+cmux-safe-mcp level        # the menu; or straight away: cmux-safe-mcp level 3
+```
 
 | Level | The agent may |
 |-------|---------------|
@@ -33,21 +38,18 @@ adds to the one before:
 | `arrange` (default) | + see workspace titles, folders and colors (never what's in them), open your repos, label and arrange workspaces |
 | `show` | + show *you* files and diffs from its own folder |
 | `team` | + open panes that run a command you named, and type into, read and close only those |
-| `trust` | + only the groups you name in `trust =`, each with its risk (`cmux-safe-mcp check` prints them) |
+| `trust` | + only the extras you pick, each with its risk (below) |
 
-```ini
-[settings]
-level = arrange
-```
+In the settings this is one line, `level = arrange`.
 
-**`trust`** turns on nothing by itself: name the groups you trust the agent
-with. Below `level = trust` the `trust =` line is ignored, so you can keep it
-while you switch levels. Each one gives it something the levels below never do:
+**`trust`** turns on nothing by itself: pick the extras you trust the agent
+with. The menu asks; or name them: `cmux-safe-mcp level 5 screens urls`. Each
+one gives the agent something the levels below never do. In the settings:
 
 ```ini
 [settings]
 level = trust
-trust = screens, urls
+trust = screens, urls      # kept, but ignored, at the lower levels
 ```
 
 | Group | Tools | The risk |

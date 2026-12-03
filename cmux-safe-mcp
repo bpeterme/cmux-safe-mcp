@@ -14,6 +14,7 @@ Made for agents in containers (e.g. cbox, whose host MCP relay runs it on the
 Mac), and useful for any MCP client. Settings: ~/.config/cmux-safe-mcp/config.
 
   cmux-safe-mcp          MCP server on stdin/stdout
+  cmux-safe-mcp level    picks how far the agent may go, in a menu (or: level 3, level 5 screens urls)
   cmux-safe-mcp check    tests the settings and the connection to cmux (-v: the details)
 """
 import base64, configparser, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
@@ -206,8 +207,6 @@ def load_level(s, allow):
     if level == "trust" and not trust:
         raise Refused("level = trust needs the groups you trust the agent with, e.g. trust = screens "
                       f"(known: {', '.join(TRUST_GROUPS)}; see cmux-safe-mcp --help)")
-    if "close" in allow and not at_least(level, "arrange"):
-        raise Refused("allow = close needs level = arrange or higher: the agent picks the workspace from cmux_list")
     return level, set(trust)  # kept at lower levels too: tool_on and check only use it at level = trust
 
 
@@ -1502,6 +1501,168 @@ def join_and(parts):
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
+# --- cmux-safe-mcp level: pick the level in a menu ---------------------------------
+
+LEVEL_MENU = {"signal": "only its own sidebar entry", "arrange": "+ see, open and label workspaces",
+              "show": "+ show you files and diffs", "team": "+ panes running your commands",
+              "trust": "+ extras you pick"}
+TRUST_MENU_RISK = {"screens": "sees tokens on screen and other projects' work",
+                   "messages": "may talk an agent into doing things",
+                   "urls": "data can leave your Mac in the address",
+                   "history": "other agents' transcripts",
+                   "activity": "other projects' process names and notifications"}
+SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+
+
+def key_re(key):
+    return re.compile(rf"^\s*{key}\s*=")
+
+
+def current_choice(path):
+    """(level, trust groups) as the file has them now, even when it doesn't load."""
+    try:
+        cfg = load_config(path)
+        return cfg["level"], set(cfg["trust"])
+    except Refused:
+        return DEFAULT_LEVEL, set()
+
+
+def edit_settings(text, level, trust, command):
+    """The settings text with level (and trust) set, panes dropped from allow
+    (level says it now), and a [commands] entry added when one is given. Only
+    these lines change: comments and everything else stay as they are."""
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines) if SECTION_RE.match(l) and SECTION_RE.match(l).group(1).strip()
+                  == "settings"), None)
+    if start is None:
+        lines[:0], start = ["[settings]"], 0
+    end = next((i for i in range(start + 1, len(lines)) if SECTION_RE.match(lines[i])), len(lines))
+
+    def indent(line):
+        return line[:len(line) - len(line.lstrip())]
+
+    def put(key, value):
+        # A new line takes the indent of the line it goes before: an indented line
+        # after an unindented one would continue its value.
+        nonlocal end
+        for i in range(start + 1, end):
+            if key_re(key).match(lines[i]):
+                if value is None:
+                    del lines[i]
+                    end -= 1
+                else:
+                    lines[i] = f"{indent(lines[i])}{key} = {value}"
+                return
+        if value is not None:
+            nxt = lines[start + 1] if start + 1 < end and lines[start + 1].strip() else lines[start]
+            lines.insert(start + 1, f"{indent(nxt)}{key} = {value}")
+            end += 1
+
+    if trust is not None:
+        put("trust", ", ".join(g for g in TRUST_GROUPS if g in trust))
+    put("level", level)
+    for i in range(start + 1, end):
+        if key_re("allow").match(lines[i]):
+            value = lines[i].split("=", 1)[1].split("#", 1)[0]
+            rest = [a for a in value.replace(",", " ").split() if a != "panes"]
+            if len(rest) != len(value.replace(",", " ").split()):
+                put("allow", " ".join(rest) or None)
+            break
+    if command:
+        lines += ["", "[commands]", f"worker = {command}"]
+    return "\n".join(lines) + "\n"
+
+
+def save_settings(path, text):
+    """Writes the settings through links (e.g. into a dotfiles repo): the link
+    stays, the file it points to gets the new text, with its permissions. The
+    new text must load first, so a mistake never lands in the file."""
+    real = os.path.realpath(path)
+    fd, tmp = tempfile.mkstemp(prefix=".cmux-safe-mcp-", dir=os.path.dirname(real))
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        load_config(tmp)
+        os.chmod(tmp, os.stat(real).st_mode & 0o7777)
+        os.replace(tmp, real)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return real
+
+
+def level_cmd(args, ask=input, say=print):
+    """cmux-safe-mcp level [1-5 | name [groups...]]: without args a menu."""
+    path = config_path()
+    if not os.path.exists(path):
+        say(f"✖ no settings file: create {tilde(path)} first (see: cmux-safe-mcp --help)")
+        return 1
+    with open(path) as f:
+        text = f.read()
+    now, trust = current_choice(path)
+    try:
+        has_commands = bool(load_config(path)["commands"])
+    except Refused:
+        has_commands = False
+    if args:
+        pick = args[0]
+        level = LEVELS[int(pick) - 1] if pick.isdigit() and 1 <= int(pick) <= len(LEVELS) else pick
+        if level not in LEVELS:
+            say(f"✖ level must be 1-5 or one of: {', '.join(LEVELS)}")
+            return 1
+        if args[1:]:
+            if level != "trust":
+                say("✖ extras only go with level 5 (trust)")
+                return 1
+            trust = {g for a in args[1:] for g in a.replace(",", " ").split()}
+            unknown = trust - set(TRUST_GROUPS)
+            if unknown:
+                say(f"✖ unknown extras: {', '.join(sorted(unknown))} (known: {', '.join(TRUST_GROUPS)})")
+                return 1
+        interactive = False
+    else:
+        for i, lv in enumerate(LEVELS, 1):
+            say(f"  {i} {lv:<8} {LEVEL_MENU[lv]}" + ("    ← now" if lv == now else ""))
+        answer = ask(f"Pick 1-{len(LEVELS)} (Enter keeps {LEVELS.index(now) + 1}): ").strip()
+        if answer and not (answer.isdigit() and 1 <= int(answer) <= len(LEVELS)):
+            say(f"✖ pick a number from 1 to {len(LEVELS)}")
+            return 1
+        level, interactive = LEVELS[int(answer) - 1] if answer else now, True
+    if level == "trust" and interactive:
+        while True:
+            say("\n  Extras, each with its risk:")
+            for i, g in enumerate(TRUST_GROUPS, 1):
+                say(f"  {i} [{'x' if g in trust else ' '}] {TRUST_SHORT[g]:<36} {TRUST_MENU_RISK[g]}")
+            answer = ask("Toggle numbers (e.g. 1 3), Enter to save: ").strip()
+            if not answer:
+                break
+            for n in answer.replace(",", " ").split():
+                if n.isdigit() and 1 <= int(n) <= len(TRUST_GROUPS):
+                    trust ^= {TRUST_GROUPS[int(n) - 1]}
+    if level == "trust" and not trust:
+        say("✖ level 5 needs at least one extra: run cmux-safe-mcp level and pick some"
+            if interactive or not args[1:] else "✖ pick at least one extra")
+        return 1
+    command = None
+    if at_least(level, "team") and not has_commands:
+        if not interactive:
+            say(f"✖ level {level} needs a command for panes: run cmux-safe-mcp level, or add [commands] worker = cbox")
+            return 1
+        command = ask("What should a pane run? (e.g. cbox): ").strip()
+        if not command or any(ord(c) < 32 or ord(c) == 127 for c in command):
+            say("✖ a pane needs one command on one line, e.g. cbox")
+            return 1
+    try:
+        real = save_settings(path, edit_settings(text, level, trust if level == "trust" else None, command))
+    except (Refused, OSError) as e:
+        say(f"✖ not saved: {e}")
+        return 1
+    extras = ": " + ", ".join(TRUST_SHORT[g] for g in TRUST_GROUPS if g in trust) if level == "trust" else ""
+    say(f"✔ level {level}{extras}. New agent sessions get it.")
+    say(f"  saved {tilde(real)}")
+    return 0
+
+
 HELP = """cmux-safe-mcp — only the safe parts of cmux, as an MCP server
 
 Settings: {path}
@@ -1545,6 +1706,11 @@ Add it to your MCP client:
 def main(argv):
     if argv[1:] in (["check"], ["check", "-v"]):
         return check(verbose=argv[2:] == ["-v"])
+    if argv[1:2] == ["level"]:
+        if len(argv) == 2 and not sys.stdin.isatty():
+            print("✖ give a level (cmux-safe-mcp level 3), or run it in a terminal for the menu")
+            return 1
+        return level_cmd(argv[2:])
     if argv[1:] in (["--version"], ["version"]):
         print(f"cmux-safe-mcp {VERSION}")
         return 0

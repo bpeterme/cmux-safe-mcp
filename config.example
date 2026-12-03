@@ -4,7 +4,8 @@
 [settings]
 folder  = ~/Workspace            # where repos go (default: ~/Workspace)
 # command = cbox                 # run in each workspace cmux_open opens (e.g. cbox, claude)
-# level   = arrange              # how far the agent may go, each level adding to the one before:
+# level   = arrange              # how far the agent may go (easiest: run cmux-safe-mcp level),
+#                                # each level adding to the one before:
 #                                #   signal:  only its own sidebar entry (notify, status, progress, log)
 #                                #   arrange: + list, open, rename, color, pin, move workspaces (default)
 #                                #   show:    + show you files and diffs from its own folder
