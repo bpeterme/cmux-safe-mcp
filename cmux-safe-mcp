@@ -2,19 +2,18 @@
 """cmux-safe-mcp — an MCP server with only the safe parts of cmux.
 
 Lets an agent you don't want at your keyboard work with cmux, as far as the
-user's level allows (level =, each adding to the one before): signal (notify,
-status, progress, log in its own sidebar entry), arrange (default: list, open
-repos, switch to, rename, color, describe, pin, move workspaces; opt-in close),
-show, team (panes that run a command the user named, driven only by the session
-that opened them) and trust (groups the user names). Never: typing into any
-other terminal, running a command of the agent's choice, settings, browser
-automation or ssh.
+user allows (cmux-safe-mcp setup, or allow = in the settings): always its own
+sidebar entry (notify, status, progress, log), and what the user ticks:
+organize workspaces, show files and changes, helper panes running a command the
+user named, close workspaces, and the riskier terminals, messages, web,
+history and programs. Never: typing into any other terminal, running a command
+of the agent's choice, settings, browser automation or ssh.
 
 Made for agents in containers (e.g. cbox, whose host MCP relay runs it on the
 Mac), and useful for any MCP client. Settings: ~/.config/cmux-safe-mcp/config.
 
   cmux-safe-mcp          MCP server on stdin/stdout
-  cmux-safe-mcp level    picks how far the agent may go, in a menu (or: level 3, level 5 screens urls)
+  cmux-safe-mcp setup    what the agent may do, and where, in a menu
   cmux-safe-mcp check    tests the settings and the connection to cmux (-v: the details)
 """
 import base64, configparser, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
@@ -42,17 +41,13 @@ STATUS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
 SURFACE_RE = re.compile(r"^(surface:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                         r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
 COMMAND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-# How far an agent may go, each level adding to the one before (docs/plans/levels.md):
-# signal: writes only to its own sidebar entry and tab; arrange: + reads workspace
-# metadata and labels and arranges any workspace; show: + shows the user content
-# from its own folder; team: + runs the user's [commands] in panes and drives only
-# those; trust: + the groups the user names in trust =.
-LEVELS = ("signal", "arrange", "show", "team", "trust")
-DEFAULT_LEVEL = "arrange"
-TRUST_GROUPS = ("screens", "messages", "urls", "history", "activity")
-EXTRAS = {"close", "panes"}  # allow =: close is an add-on; panes is the old name of level = team
-PANES_ALIAS_UNTIL = "2027-03-31"
-SETTINGS_KEYS = {"folder", "level", "trust", "allow", "cmux", "command", "max_panes", "lead_width"}
+# What the agent may do, ticked in cmux-safe-mcp setup or listed in allow =
+# (docs/plans/setup.md). Each stands alone; notify, status, progress, log and
+# the rest of its own sidebar entry are always on.
+PERMISSIONS = ("organize", "show", "helpers", "close", "terminals", "messages", "web", "history", "programs")
+RISKY = ("terminals", "messages", "web", "history", "programs")
+DEFAULT_ALLOW = {"organize"}
+SETTINGS_KEYS = {"folder", "allow", "cmux", "command", "max_panes", "lead_width"}
 DEFAULT_MAX_PANES = 4
 COLUMN_PANES = 4  # panes per column right of the session's own; two columns, so 8 panes at most
 DEFAULT_LEAD_WIDTH = 60  # percent of the window the session's own pane keeps when it opens panes
@@ -86,23 +81,25 @@ TIP_MAX = 300
 LIST_FIELDS = ("ref", "title", "custom_color", "description", "current_directory", "pinned", "selected")
 
 
-LEVEL_NOTES = {
-    "signal": "writes only to its own sidebar entry and tab",
-    "arrange": "+ lists, labels and arranges workspaces, opens your repos",
-    "show": "+ shows you files and diffs from its own folder",
-    "team": "+ runs your [commands] in panes and drives only those",
-    "trust": "+ the groups in trust =",
+# How setup and check name each permission, and the risk of the riskier ones.
+PERMISSION_TEXT = {
+    "organize": "See and organize your workspaces",
+    "show": "Show you files and code changes next to it",
+    "helpers": "Start helper agents in panes beside it",
+    "close": "Close workspaces (never its own)",
+    "terminals": "Read any terminal",
+    "messages": "Message other agents",
+    "web": "Open web pages",
+    "history": "Read past agent sessions",
+    "programs": "See all running programs",
 }
-# What each trust group lets the agent do that the levels below don't: check prints it.
-TRUST_RISKS = {
-    "screens": "reads any terminal in cmux: what's on screen there (tokens, env output) and other projects' work",
-    "messages": "talks to other agents in cmux, which may have more rights than it",
-    "urls": "opens web addresses in cmux's browser: data can leave your Mac in the address",
-    "history": "reads other agents' sessions and transcripts",
-    "activity": "sees the processes of all workspaces, cmux's events and every workspace's notifications",
+RISK_TEXT = {
+    "terminals": "may see passwords and tokens on screen",
+    "messages": "could talk them into doing things",
+    "web": "could send data out in the address",
+    "history": "sees other projects' conversations",
+    "programs": "sees other projects' notifications too",
 }
-TRUST_SHORT = {"screens": "read any terminal", "messages": "message other agents", "urls": "open web pages",
-               "history": "read past agent sessions", "activity": "see all processes and notifications"}
 
 
 class Refused(Exception):
@@ -136,10 +133,10 @@ def load_config(path=None):
     extra = set(s) - SETTINGS_KEYS
     if extra:
         raise Refused(f"[settings] {', '.join(sorted(extra))} is unknown (known: {', '.join(sorted(SETTINGS_KEYS))})")
-    allow = {a for a in s.get("allow", "").replace(",", " ").split() if a}
-    if allow - EXTRAS:
-        raise Refused(f"[settings] allow = {', '.join(sorted(allow - EXTRAS))} is unknown (known: {', '.join(sorted(EXTRAS))})")
-    level, trust = load_level(s, allow)
+    allow = set(s.get("allow", "").replace(",", " ").split()) if "allow" in s else set(DEFAULT_ALLOW)
+    if allow - set(PERMISSIONS):
+        raise Refused(f"[settings] allow = {', '.join(sorted(allow - set(PERMISSIONS)))} is unknown "
+                      f"(known: {', '.join(PERMISSIONS)}; easiest: cmux-safe-mcp setup)")
     folder = os.path.expanduser(s.get("folder", DEFAULT_FOLDER))
     if not os.path.isabs(folder):
         raise Refused("[settings] folder must be an absolute path, e.g. folder = ~/Workspace")
@@ -161,8 +158,8 @@ def load_config(path=None):
         lead_width = -1
     if not 50 <= lead_width <= 90:
         raise Refused("[settings] lead_width must be a number from 50 to 90 (percent of the window)")
-    if at_least(level, "team") and not commands:
-        raise Refused(f"level = {level} needs a [commands] section: the commands a pane may run, e.g. worker = cbox")
+    if "helpers" in allow and not commands:
+        raise Refused("helpers needs a command for the panes: run cmux-safe-mcp setup, or add [commands] worker = cbox")
     sources = []
     for name in cp.sections():
         if name in ("settings", "commands", "tips"):
@@ -184,34 +181,10 @@ def load_config(path=None):
     command = s.get("command", "").strip()
     if any(ord(c) < 32 or ord(c) == 127 for c in command):
         raise Refused("[settings] command must be one line")
-    return {"folder": os.path.realpath(folder), "level": level, "trust": trust, "allow": allow - {"panes"},
-            "panes_alias": "panes" in allow, "cmux": s.get("cmux", ""),
+    return {"folder": os.path.realpath(folder), "allow": allow, "cmux": s.get("cmux", ""),
             "command": command, "sources": sources,
             "commands": {n: c.strip() for n, c in commands.items()}, "max_panes": max_panes,
             "lead_width": lead_width, "tips": load_tips(read_tips(path))}
-
-
-def load_level(s, allow):
-    """(level, trust groups) from [settings] level =, trust = and the old allow = panes."""
-    level = s.get("level", "").strip()
-    if level and level not in LEVELS:
-        raise Refused(f"[settings] level = {level} is unknown (known, each adding to the one before: {', '.join(LEVELS)})")
-    if level and "panes" in allow:
-        raise Refused(f"[settings] allow = panes is the old name of level = team: remove panes from allow "
-                      f"(level = {level} already says how far the agent may go)")
-    level = level or ("team" if "panes" in allow else DEFAULT_LEVEL)
-    trust = [g for g in s.get("trust", "").replace(",", " ").split() if g]
-    unknown = [g for g in trust if g not in TRUST_GROUPS]
-    if unknown:
-        raise Refused(f"[settings] trust = {', '.join(unknown)} is unknown (known: {', '.join(TRUST_GROUPS)})")
-    if level == "trust" and not trust:
-        raise Refused("level = trust needs the groups you trust the agent with, e.g. trust = screens "
-                      f"(known: {', '.join(TRUST_GROUPS)}; see cmux-safe-mcp --help)")
-    return level, set(trust)  # kept at lower levels too: tool_on and check only use it at level = trust
-
-
-def at_least(level, wanted):
-    return LEVELS.index(level) >= LEVELS.index(wanted)
 
 
 def read_tips(path):
@@ -1143,10 +1116,10 @@ def tool_pane_close(cfg, args):
     return {"closed": ref}
 
 
-# --- trust (level = trust, each tool only with its group in trust =) ---------------
+# --- the riskier permissions: terminals, messages, web, history, programs ---------
 
 def tool_screen_read(cfg, args):
-    """trust = screens: the last lines of any terminal in a workspace."""
+    """allow = terminals: the last lines of any terminal in a workspace."""
     w = workspace_arg(cfg, args)
     lines = args.get("lines", 50)
     if isinstance(lines, bool) or not isinstance(lines, int) or not 1 <= lines <= READ_LINES_MAX:
@@ -1163,7 +1136,7 @@ def tool_screen_read(cfg, args):
 
 
 def tool_screenshot(cfg, args):
-    """trust = screens: a picture of the front cmux window (only cmux's own windows)."""
+    """allow = terminals: a picture of the front cmux window (only cmux's own windows)."""
     folder = tempfile.mkdtemp(prefix="cmux-safe-mcp-")
     path = os.path.join(folder, "shot.png")
     try:
@@ -1178,7 +1151,7 @@ def tool_screenshot(cfg, args):
 
 
 def tool_agent_message(cfg, args):
-    """trust = messages: queues a message for the agent in another workspace."""
+    """allow = messages: queues a message for the agent in another workspace."""
     w, text = workspace_arg(cfg, args), text_arg(args, "text", 4000)
     items = every_workspace(cfg)
     own = own_workspace(items)
@@ -1188,7 +1161,7 @@ def tool_agent_message(cfg, args):
 
 
 def tool_agent_inbox(cfg, args):
-    """trust = messages: the messages other agents sent to this session."""
+    """allow = messages: the messages other agents sent to this session."""
     mark = args.get("mark_read", False)
     if not isinstance(mark, bool):
         raise Refused("mark_read must be true or false")
@@ -1199,7 +1172,7 @@ URL_RE = re.compile(r"^https?://[^\s\x00-\x1f\x7f]{1,2000}$")
 
 
 def tool_browser_open(cfg, args):
-    """trust = urls: opens a web page in a new cmux browser pane in this session's workspace.
+    """allow = web: opens a web page in a new cmux browser pane in this session's workspace.
     No browser automation: the agent can't click, type or read the page."""
     url = args.get("url")
     if not isinstance(url, str) or not URL_RE.match(url):
@@ -1212,7 +1185,7 @@ def tool_browser_open(cfg, args):
 
 
 def tool_history(cfg, args):
-    """trust = history: agent sessions cmux keeps, or a search in them."""
+    """allow = history: agent sessions cmux keeps, or a search in them."""
     query = text_arg(args, "query", 200, required=False)
     limit = args.get("limit", 20)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
@@ -1227,7 +1200,7 @@ ACTIVITY = {"processes": ["top", "--all", "--processes"], "notifications": ["lis
 
 
 def tool_activity(cfg, args):
-    """trust = activity: processes of all workspaces, all notifications, or recent cmux events."""
+    """allow = programs: processes of all workspaces, all notifications, or recent cmux events."""
     kind = args.get("kind")
     if kind not in ACTIVITY:
         raise Refused(f"kind must be one of: {', '.join(ACTIVITY)}")
@@ -1341,22 +1314,21 @@ TOOLS = [
      "events.", {"kind": {"type": "string", "enum": list(ACTIVITY)}}, ["kind"]),
     ("cmux_pane_close", tool_pane_close, "Closes a pane this session opened and ends what runs in it.", PANE, ["pane"]),
 ]
-# The level each tool needs (LEVELS). Every tool has one: a test checks it.
-TOOL_LEVELS = {
+# The permission each tool needs (PERMISSIONS), or None: always on. A test
+# checks that every tool is listed.
+TOOL_PERMISSIONS = {
     **dict.fromkeys(("cmux_notify", "cmux_status", "cmux_progress", "cmux_log", "cmux_tab_rename",
-                     "cmux_todo", "cmux_pr", "cmux_flash", "cmux_usage"), "signal"),
+                     "cmux_todo", "cmux_pr", "cmux_flash", "cmux_usage"), None),
     **dict.fromkeys(("cmux_list", "cmux_open", "cmux_select", "cmux_move", "cmux_rename", "cmux_color",
-                     "cmux_describe", "cmux_pin", "cmux_close", "cmux_window_list", "cmux_window_new"), "arrange"),
+                     "cmux_describe", "cmux_pin", "cmux_window_list", "cmux_window_new"), "organize"),
     **dict.fromkeys(("cmux_show", "cmux_comments"), "show"),
     **dict.fromkeys(("cmux_pane_open", "cmux_pane_list", "cmux_pane_send", "cmux_pane_key", "cmux_pane_read",
-                     "cmux_pane_focus", "cmux_pane_resize", "cmux_pane_swap", "cmux_pane_close"), "team"),
+                     "cmux_pane_focus", "cmux_pane_resize", "cmux_pane_swap", "cmux_pane_close"), "helpers"),
+    "cmux_close": "close",
+    "cmux_screen_read": "terminals", "cmux_screenshot": "terminals",
+    "cmux_agent_message": "messages", "cmux_agent_inbox": "messages",
+    "cmux_browser_open": "web", "cmux_history": "history", "cmux_activity": "programs",
 }
-ADDON_TOOLS = {"cmux_close": "close"}  # also need their name in allow =
-# level trust: each tool also needs its group in trust =
-TRUST_TOOLS = {"cmux_screen_read": "screens", "cmux_screenshot": "screens", "cmux_agent_message": "messages",
-               "cmux_agent_inbox": "messages", "cmux_browser_open": "urls", "cmux_history": "history",
-               "cmux_activity": "activity"}
-TOOL_LEVELS.update(dict.fromkeys(TRUST_TOOLS, "trust"))
 NOTE = ("cmux tools: the user's terminal app on their Mac. Workspaces are tabs in its sidebar. These tools "
         "cannot type into terminals or read them, except panes this session opened with cmux_pane_open "
         "(when the user allows it).")
@@ -1376,12 +1348,12 @@ def instructions(cfg):
 
 def tool_on(cfg, name):
     """Whether the user's settings offer the tool. Without valid settings: the
-    default level's tools, so the agent sees them and each call names the problem."""
-    if not at_least(cfg["level"] if cfg else DEFAULT_LEVEL, TOOL_LEVELS[name]):
-        return False
-    if name in ADDON_TOOLS and not (cfg and ADDON_TOOLS[name] in cfg["allow"]):
-        return False
-    return name not in TRUST_TOOLS or bool(cfg and TRUST_TOOLS[name] in cfg["trust"])
+    default's tools, so the agent sees them and each call names the problem."""
+    allow = cfg["allow"] if cfg else DEFAULT_ALLOW
+    need = TOOL_PERMISSIONS[name]
+    if name == "cmux_close" and "organize" not in allow:
+        return False  # the workspace to close comes from cmux_list
+    return need is None or need in allow
 
 
 def tools_for(cfg):
@@ -1453,124 +1425,134 @@ def serve(inp=sys.stdin, out=sys.stdout):
             reply(mid, error={"code": -32601, "message": f"unknown method {method}"})
 
 
-def check(verbose=False):
-    """A short answer: ready or not, how far the agent may go, what it may do
-    beyond team. -v adds the details: settings, repos, tools, panes, tips."""
+def check(verbose=False, say=print):
+    """A short answer: ready or not, and what the agent may do. -v adds the
+    details: settings, repos, tools, panes, tips."""
     try:
         cfg = load_config()
     except Refused as e:
-        print(f"✖ {e}")
+        say(f"✖ {e}")
         return 1
     try:
         items = every_workspace(cfg)
     except Refused as e:
-        print(f"✖ {e}")
+        say(f"✖ {e}")
         return 1
-    level, tools = cfg["level"], tools_for(cfg)
-    ignored = " (trust = is ignored below level = trust)" if cfg["trust"] and level != "trust" else ""
-    print(f"✔ ready: level {level}, {len(tools)} tools, {len(items)} workspaces{ignored}")
-    trusted = [g for g in TRUST_GROUPS if g in cfg["trust"]] if level == "trust" else []
-    if trusted:
-        print("⚠ the agent may also " + join_and([TRUST_SHORT[g] for g in trusted]))
-    if cfg["panes_alias"]:
-        print(f"ℹ replace allow = panes with level = team (the old name works until {PANES_ALIAS_UNTIL})")
+    tools = tools_for(cfg)
+    say(f"✔ ready: {len(items)} workspace{'' if len(items) == 1 else 's'}, {len(tools)} tools")
+    safe = [PERMISSION_TEXT[p].lower() for p in PERMISSIONS if p in cfg["allow"] and p not in RISKY]
+    say("  the agent may: notify you" + "".join(f", {t}" for t in safe))
+    risky = [PERMISSION_TEXT[p].lower() for p in RISKY if p in cfg["allow"]]
+    if risky:
+        say("⚠ also: " + ", ".join(risky))
     if os.environ.get("CMUX_WORKSPACE_ID"):
-        print("ℹ run this from a terminal outside cmux too: cbox's relay runs outside cmux")
+        say("ℹ run this from a terminal outside cmux too: cbox's relay runs outside cmux")
     if not verbose:
-        print("  details: cmux-safe-mcp check -v")
+        say("  details: cmux-safe-mcp check -v")
         return 0
-    print(f"\nsettings: {tilde(config_path())}; repos go to {tilde(cfg['folder'])}")
-    for n, s in cfg["sources"]:
-        print(f"  {n}: {', '.join(patterns(s))}  (clone {s['clone']})")
-    print(f"level: {level} ({LEVEL_NOTES[level]})" + (f"; allow = {', '.join(sorted(cfg['allow']))}" if cfg["allow"] else ""))
-    for g in trusted:
-        print(f"  ⚠ {g}: {TRUST_RISKS[g]}")
-    print(f"tools: {', '.join(t[0] for t in tools)}")
-    if at_least(level, "team"):
-        print(f"panes: up to {cfg['max_panes']}, this pane keeps {cfg['lead_width']}% of the width, commands: "
+    say(f"\nsettings: {tilde(config_path())}; repos go to {tilde(cfg['folder'])}")
+    for n, src in cfg["sources"]:
+        say(f"  {n}: {', '.join(patterns(src))}  (clone {src['clone']})")
+    say(f"allow: {', '.join(p for p in PERMISSIONS if p in cfg['allow']) or 'nothing extra'}")
+    say(f"tools: {', '.join(t[0] for t in tools)}")
+    if "helpers" in cfg["allow"]:
+        say(f"panes: up to {cfg['max_panes']}, this pane keeps {cfg['lead_width']}% of the width, commands: "
               + ", ".join(f"{n} = {c}" for n, c in sorted(cfg["commands"].items())))
     tips = {n: t for n, t in cfg["tips"].items() if n in {x[0] for x in tools}}
-    print("tips: " + ("none ([tips] all = off)" if not cfg["tips"] else
+    say("tips: " + ("none ([tips] all = off)" if not cfg["tips"] else
                       "what agents see; change them in [tips]" if tips else "none for these tools"))
     for n, t in sorted(tips.items()):
-        print(f"  {n}: {t}")
+        say(f"  {n}: {t}")
     return 0
 
 
-def join_and(parts):
-    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+# --- cmux-safe-mcp setup: one menu for what the agent may do, and where ----------
+#
+# Saving edits only the lines setup owns, so comments, [tips] and the rest stay.
 
-
-# --- cmux-safe-mcp level: pick the level in a menu ---------------------------------
-
-LEVEL_MENU = {"signal": "only its own sidebar entry", "arrange": "+ see, open and label workspaces",
-              "show": "+ show you files and diffs", "team": "+ panes running your commands",
-              "trust": "+ extras you pick"}
-TRUST_MENU_RISK = {"screens": "sees tokens on screen and other projects' work",
-                   "messages": "may talk an agent into doing things",
-                   "urls": "data can leave your Mac in the address",
-                   "history": "other agents' transcripts",
-                   "activity": "other projects' process names and notifications"}
 SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+KNOWN_CLONES = {"github": "git@github.com:{repo}.git", "gitlab": "git@gitlab.com:{repo}.git"}
+SETTINGS_ROWS = (("repos", "Repos the agent may open"), ("folder", "Folder for repos"),
+                 ("command", "What a new workspace runs"), ("worker", "What a helper pane runs"),
+                 ("max_panes", "Helper panes at once"), ("lead_width", "Width the agent's pane keeps"))
 
 
-def key_re(key):
-    return re.compile(rf"^\s*{key}\s*=")
-
-
-def current_choice(path):
-    """(level, trust groups) as the file has them now, even when it doesn't load."""
+def read_state(text):
+    """What setup shows and edits, read leniently: setup must also fix a file that doesn't load."""
+    cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#",), delimiters=("=",))
     try:
-        cfg = load_config(path)
-        return cfg["level"], set(cfg["trust"])
-    except Refused:
-        return DEFAULT_LEVEL, set()
+        cp.read_string(text)
+    except configparser.Error:
+        cp = configparser.ConfigParser(interpolation=None)
+    s = dict(cp["settings"]) if cp.has_section("settings") else {}
+    allow = ({a for a in s["allow"].replace(",", " ").split() if a in PERMISSIONS} if "allow" in s
+             else set(DEFAULT_ALLOW))
+    return {"allow": allow,
+            "sources": [(n, cp[n].get("repos", ""), cp[n].get("clone", DEFAULT_CLONE))
+                        for n in cp.sections() if n not in ("settings", "commands", "tips")],
+            "folder": s.get("folder", DEFAULT_FOLDER), "command": s.get("command", ""),
+            "worker": cp["commands"].get("worker", "") if cp.has_section("commands") else "",
+            "max_panes": s.get("max_panes", str(DEFAULT_MAX_PANES)),
+            "lead_width": s.get("lead_width", str(DEFAULT_LEAD_WIDTH)),
+            "unknown": sorted(set(s) - SETTINGS_KEYS)}
 
 
-def edit_settings(text, level, trust, command):
-    """The settings text with level (and trust) set, panes dropped from allow
-    (level says it now), and a [commands] entry added when one is given. Only
-    these lines change: comments and everything else stay as they are."""
-    lines = text.splitlines()
-    start = next((i for i, l in enumerate(lines) if SECTION_RE.match(l) and SECTION_RE.match(l).group(1).strip()
-                  == "settings"), None)
+def section_span(lines, name):
+    """(header index, end index) of [name], or None."""
+    start = next((i for i, l in enumerate(lines) if SECTION_RE.match(l) and SECTION_RE.match(l).group(1).strip() == name),
+                 None)
     if start is None:
-        lines[:0], start = ["[settings]"], 0
-    end = next((i for i in range(start + 1, len(lines)) if SECTION_RE.match(lines[i])), len(lines))
+        return None
+    return start, next((i for i in range(start + 1, len(lines)) if SECTION_RE.match(lines[i])), len(lines))
 
-    def indent(line):
-        return line[:len(line) - len(line.lstrip())]
 
-    def put(key, value):
-        # A new line takes the indent of the line it goes before: an indented line
-        # after an unindented one would continue its value.
-        nonlocal end
-        for i in range(start + 1, end):
-            if key_re(key).match(lines[i]):
-                if value is None:
-                    del lines[i]
-                    end -= 1
-                else:
-                    lines[i] = f"{indent(lines[i])}{key} = {value}"
-                return
-        if value is not None:
-            nxt = lines[start + 1] if start + 1 < end and lines[start + 1].strip() else lines[start]
-            lines.insert(start + 1, f"{indent(nxt)}{key} = {value}")
-            end += 1
-
-    if trust is not None:
-        put("trust", ", ".join(g for g in TRUST_GROUPS if g in trust))
-    put("level", level)
+def set_key(lines, section, key, value):
+    """Sets key = value in [section] (None: removes the line), adding the section
+    when needed. A new line takes the indent of the line it goes before: an
+    indented line after an unindented one would continue its value."""
+    span = section_span(lines, section)
+    if span is None:
+        if value is None:
+            return
+        lines += ([""] if lines and lines[-1].strip() else []) + [f"[{section}]"]
+        span = (len(lines) - 1, len(lines))
+    start, end = span
+    pat = re.compile(rf"^\s*{re.escape(key)}\s*=")
     for i in range(start + 1, end):
-        if key_re("allow").match(lines[i]):
-            value = lines[i].split("=", 1)[1].split("#", 1)[0]
-            rest = [a for a in value.replace(",", " ").split() if a != "panes"]
-            if len(rest) != len(value.replace(",", " ").split()):
-                put("allow", " ".join(rest) or None)
-            break
-    if command:
-        lines += ["", "[commands]", f"worker = {command}"]
-    return "\n".join(lines) + "\n"
+        if pat.match(lines[i]):
+            if value is None:
+                del lines[i]
+            else:
+                lines[i] = lines[i][:len(lines[i]) - len(lines[i].lstrip())] + f"{key} = {value}"
+            return
+    if value is not None:
+        nxt = lines[start + 1] if start + 1 < end and lines[start + 1].strip() else lines[start]
+        lines.insert(start + 1, nxt[:len(nxt) - len(nxt.lstrip())] + f"{key} = {value}")
+
+
+def write_state(text, state):
+    """The settings text with setup's state in it."""
+    lines = text.splitlines()
+    set_key(lines, "settings", "allow", ", ".join(p for p in PERMISSIONS if p in state["allow"]))
+    for key, default in (("folder", DEFAULT_FOLDER), ("command", ""), ("max_panes", str(DEFAULT_MAX_PANES)),
+                         ("lead_width", str(DEFAULT_LEAD_WIDTH))):
+        span = section_span(lines, "settings")
+        present = any(re.match(rf"^\s*{key}\s*=", l) for l in lines[span[0] + 1:span[1]])
+        value = state[key]
+        set_key(lines, "settings", key, None if (value == default and (not present or key == "command")) else value)
+    for key in state["unknown"]:
+        set_key(lines, "settings", key, None)
+    if state["worker"]:
+        set_key(lines, "commands", "worker", state["worker"])
+    kept = {n for n, _, _ in state["sources"]}
+    for name in [SECTION_RE.match(l).group(1).strip() for l in lines if SECTION_RE.match(l)]:
+        if name not in ("settings", "commands", "tips") and name not in kept:
+            start, end = section_span(lines, name)
+            del lines[start:end]
+    for name, repos, clone in state["sources"]:
+        set_key(lines, name, "repos", repos)
+        set_key(lines, name, "clone", None if clone == DEFAULT_CLONE else clone)  # load_config's default
+    return "\n".join(lines).strip("\n") + "\n"
 
 
 def save_settings(path, text):
@@ -1578,12 +1560,13 @@ def save_settings(path, text):
     stays, the file it points to gets the new text, with its permissions. The
     new text must load first, so a mistake never lands in the file."""
     real = os.path.realpath(path)
+    os.makedirs(os.path.dirname(real), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".cmux-safe-mcp-", dir=os.path.dirname(real))
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
         load_config(tmp)
-        os.chmod(tmp, os.stat(real).st_mode & 0o7777)
+        os.chmod(tmp, os.stat(real).st_mode & 0o7777 if os.path.exists(real) else 0o600)
         os.replace(tmp, real)
     finally:
         if os.path.exists(tmp):
@@ -1591,128 +1574,149 @@ def save_settings(path, text):
     return real
 
 
-def level_cmd(args, ask=input, say=print):
-    """cmux-safe-mcp level [1-5 | name [groups...]]: without args a menu."""
+def setup_screen(state):
+    rows = ["What may the agent do in cmux?",
+            "Always on: notify you and show its progress in its own sidebar entry."]
+    for i, p in enumerate(PERMISSIONS, 1):
+        if p == RISKY[0]:
+            rows.append("  Riskier, only if you need them:")
+        mark = "x" if p in state["allow"] else " "
+        risk = f"⚠ {RISK_TEXT[p]}" if p in RISKY else ""
+        rows.append(f"  {i:>2} [{mark}] {PERMISSION_TEXT[p]:<{28 if p in RISKY else 0}} {risk}".rstrip())
+    rows += ["", "Settings:"]
+    repos = "; ".join(f"{n}: {r}" for n, r, _ in state["sources"]) or "none yet"
+    shown = {"repos": repos, "folder": state["folder"], "command": state["command"] or "nothing",
+             "worker": state["worker"] or "not set", "max_panes": state["max_panes"],
+             "lead_width": f"{state['lead_width']} %"}
+    for i, (key, label) in enumerate(SETTINGS_ROWS, len(PERMISSIONS) + 1):
+        rows.append(f"  {i:>2} {label:<30} {shown[key]}")
+    return "\n".join(rows)
+
+
+def one_line(v):
+    return not any(ord(c) < 32 or ord(c) == 127 for c in v)
+
+
+def edit_repos(state, ask, say):
+    sources = []
+    for name, repos, clone in state["sources"]:
+        answer = ask(f"{name} repos (Enter keeps {repos}; none removes {name}): ").strip()
+        if answer == "none":
+            continue
+        if answer and not all(PATTERN_RE.match(p) for p in answer.replace(",", " ").split()):
+            say("✖ repos are owner/name patterns, e.g. my-user/*, my-org/app — kept as it was")
+            answer = ""
+        sources.append((name, answer or repos, clone))
+    name = ask("Add a git host? github, gitlab or another name (Enter: no): ").strip().lower()
+    if name:
+        if not SOURCE_RE.match(name) or name in ("settings", "commands", "tips") or name in {n for n, _, _ in sources}:
+            say(f"✖ {name} can't be a git host name here")
+        else:
+            repos = ask(f"{name} repos, e.g. my-user/*, my-org/app: ").strip()
+            clone = KNOWN_CLONES.get(name) or ask("Clone address with {repo} in it, e.g. "
+                                                  "git@git.example.com:{repo}.git: ").strip()
+            if repos and all(PATTERN_RE.match(p) for p in repos.replace(",", " ").split()) and "{repo}" in clone \
+                    and one_line(clone):
+                sources.append((name, repos, clone))
+            else:
+                say(f"✖ {name} not added: repos need owner/name patterns and the clone address {{repo}}")
+    state["sources"] = sources
+
+
+def edit_row(state, key, ask, say):
+    """Asks for a new value of a settings row; Enter keeps the old one."""
+    if key == "repos":
+        return edit_repos(state, ask, say)
+    hints = {"folder": "an absolute path, e.g. ~/Workspace", "command": "e.g. cbox; none: nothing",
+             "worker": "e.g. cbox", "max_panes": "1 to 8", "lead_width": "50 to 90 (percent)"}
+    label = dict(SETTINGS_ROWS)[key]
+    answer = ask(f"{label} ({hints[key]}; Enter keeps {state[key] or 'it'}): ").strip()
+    if not answer:
+        return
+    ok = {"folder": lambda v: os.path.isabs(os.path.expanduser(v)),
+          "command": one_line, "worker": one_line,
+          "max_panes": lambda v: v.isdigit() and 1 <= int(v) <= 2 * COLUMN_PANES,
+          "lead_width": lambda v: v.isdigit() and 50 <= int(v) <= 90}[key]
+    if not ok(answer):
+        say(f"✖ {label}: {hints[key]} — kept as it was")
+        return
+    state[key] = "" if key == "command" and answer == "none" else answer
+
+
+def setup_cmd(ask=input, say=print, clear=lambda: None):
+    """cmux-safe-mcp setup: one screen; a number switches a permission or asks
+    for a setting, Enter saves and runs check."""
     path = config_path()
-    if not os.path.exists(path):
-        say(f"✖ no settings file: create {tilde(path)} first (see: cmux-safe-mcp --help)")
-        return 1
-    with open(path) as f:
-        text = f.read()
-    now, trust = current_choice(path)
     try:
-        has_commands = bool(load_config(path)["commands"])
-    except Refused:
-        has_commands = False
-    if args:
-        pick = args[0]
-        level = LEVELS[int(pick) - 1] if pick.isdigit() and 1 <= int(pick) <= len(LEVELS) else pick
-        if level not in LEVELS:
-            say(f"✖ level must be 1-5 or one of: {', '.join(LEVELS)}")
-            return 1
-        if args[1:]:
-            if level != "trust":
-                say("✖ extras only go with level 5 (trust)")
-                return 1
-            trust = {g for a in args[1:] for g in a.replace(",", " ").split()}
-            unknown = trust - set(TRUST_GROUPS)
-            if unknown:
-                say(f"✖ unknown extras: {', '.join(sorted(unknown))} (known: {', '.join(TRUST_GROUPS)})")
-                return 1
-        interactive = False
-    else:
-        for i, lv in enumerate(LEVELS, 1):
-            say(f"  {i} {lv:<8} {LEVEL_MENU[lv]}" + ("    ← now" if lv == now else ""))
-        answer = ask(f"Pick 1-{len(LEVELS)} (Enter keeps {LEVELS.index(now) + 1}): ").strip()
-        if answer and not (answer.isdigit() and 1 <= int(answer) <= len(LEVELS)):
-            say(f"✖ pick a number from 1 to {len(LEVELS)}")
-            return 1
-        level, interactive = LEVELS[int(answer) - 1] if answer else now, True
-    if level == "trust" and interactive:
-        while True:
-            say("\n  Extras, each with its risk:")
-            for i, g in enumerate(TRUST_GROUPS, 1):
-                say(f"  {i} [{'x' if g in trust else ' '}] {TRUST_SHORT[g]:<36} {TRUST_MENU_RISK[g]}")
-            answer = ask("Toggle numbers (e.g. 1 3), Enter to save: ").strip()
-            if not answer:
-                break
-            for n in answer.replace(",", " ").split():
-                if n.isdigit() and 1 <= int(n) <= len(TRUST_GROUPS):
-                    trust ^= {TRUST_GROUPS[int(n) - 1]}
-    if level == "trust" and not trust:
-        say("✖ level 5 needs at least one extra: run cmux-safe-mcp level and pick some"
-            if interactive or not args[1:] else "✖ pick at least one extra")
+        with open(path) as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = "[settings]\n"
+    except OSError as e:
+        say(f"✖ can't read {tilde(path)}: {e.strerror}")
         return 1
-    command = None
-    if at_least(level, "team") and not has_commands:
-        if not interactive:
-            say(f"✖ level {level} needs a command for panes: run cmux-safe-mcp level, or add [commands] worker = cbox")
-            return 1
-        command = ask("What should a pane run? (e.g. cbox): ").strip()
-        if not command or any(ord(c) < 32 or ord(c) == 127 for c in command):
-            say("✖ a pane needs one command on one line, e.g. cbox")
-            return 1
+    state = read_state(text)
+    last = len(PERMISSIONS) + len(SETTINGS_ROWS)
+    while True:
+        clear()
+        say(setup_screen(state))
+        answer = ask("\nType a number to change it, Enter to save: ").strip()
+        if not answer:
+            break
+        if not answer.isdigit() or not 1 <= int(answer) <= last:
+            say(f"✖ type a number from 1 to {last}")
+            continue
+        n = int(answer)
+        if n <= len(PERMISSIONS):
+            p = PERMISSIONS[n - 1]
+            state["allow"] ^= {p}
+            if p == "close" and p in state["allow"]:
+                state["allow"].add("organize")
+            if p == "organize" and p not in state["allow"]:
+                state["allow"].discard("close")
+            if p == "helpers" and p in state["allow"] and not state["worker"]:
+                edit_row(state, "worker", ask, say)
+                if not state["worker"]:
+                    state["allow"].discard("helpers")
+                    say("✖ helpers need a command for their panes, e.g. cbox")
+        else:
+            edit_row(state, SETTINGS_ROWS[n - len(PERMISSIONS) - 1][0], ask, say)
     try:
-        real = save_settings(path, edit_settings(text, level, trust if level == "trust" else None, command))
+        real = save_settings(path, write_state(text, state))
     except (Refused, OSError) as e:
         say(f"✖ not saved: {e}")
         return 1
-    extras = ": " + ", ".join(TRUST_SHORT[g] for g in TRUST_GROUPS if g in trust) if level == "trust" else ""
-    say(f"✔ level {level}{extras}. New agent sessions get it.")
-    say(f"  saved {tilde(real)}")
-    return 0
+    if state["unknown"]:
+        say(f"ℹ dropped settings cmux-safe-mcp doesn't know: {', '.join(state['unknown'])}")
+    say(f"✔ saved {tilde(real)}. New agent sessions get it.\n")
+    return check(say=say)
 
 
 HELP = """cmux-safe-mcp - only the safe parts of cmux, as an MCP server
 
 Usage:
-  cmux-safe-mcp level                 Pick how far the agent may go, in a menu
-  cmux-safe-mcp level <1-5>           Switch straight away; 5 takes extras: level 5 screens urls
+  cmux-safe-mcp setup                 Set up what the agent may do, and where
   cmux-safe-mcp check [-v]            Test the settings and the connection to cmux (-v: details)
   cmux-safe-mcp version               Show version
   cmux-safe-mcp help                  This help
-  cmux-safe-mcp                       The MCP server itself (your MCP client starts it)
 
-Levels (each adds to the one before):
-{levels}
-  Extras for 5: {extras}
-
-Settings ({path}):
-  [settings]
-    folder = ~/Workspace              Where repos go
-    command = cbox                    What each workspace the agent opens runs (optional)
-    allow = close                     Also close workspaces, never the agent's own (optional)
-    max_panes = 4                     Panes open at once, level 4 and up (1-8)
-    cmux = /path/to/cmux              When cmux is not on the PATH
-  [commands]
-    worker = cbox                     What a pane may run, level 4 and up
-  [github]                            A git host; any name, the first one is tried first
-    repos = my-user/*, my-org/app     Repos the agent may open
-    clone = git@github.com:{{repo}}.git  (the default)
-  [tips]
-    cmux_log = Log only pushes.       When agents use a tool; check -v shows them, empty drops one
-
-MCP client:
-  Claude Code                         claude mcp add cmux -- {exe}
-  cbox                                ~/.config/claudebox/mcp.json: "cmux": {{"command": "{exe}"}}
+Settings: {path} (all options: README)
 """
 
 
 def main(argv):
     if argv[1:] in (["check"], ["check", "-v"]):
         return check(verbose=argv[2:] == ["-v"])
-    if argv[1:2] == ["level"]:
-        if len(argv) == 2 and not sys.stdin.isatty():
-            print("✖ give a level (cmux-safe-mcp level 3), or run it in a terminal for the menu")
+    if argv[1:] == ["setup"]:
+        if not sys.stdin.isatty():
+            print("✖ setup is a menu: run it in a terminal")
             return 1
-        return level_cmd(argv[2:])
+        return setup_cmd(clear=lambda: print("\033[H\033[2J", end="") if sys.stdout.isatty() else None)
     if argv[1:] in (["--version"], ["version"]):
         print(f"cmux-safe-mcp {VERSION}")
         return 0
     if argv[1:] or sys.stdin.isatty():
-        print(HELP.format(path=tilde(config_path()), exe=os.path.realpath(argv[0]),
-                          levels="\n".join(f"  {i} {lv:<8} {LEVEL_MENU[lv]}" for i, lv in enumerate(LEVELS, 1)),
-                          extras=", ".join(TRUST_GROUPS)))
+        print(HELP.format(path=tilde(config_path())))
         return 0 if argv[1:] in (["--help"], ["-h"], ["help"], []) else 2
     serve()
     return 0

@@ -322,7 +322,7 @@ class WorkspaceToolTests(Base):
         self.set_list([workspace("workspace:9", "Home", "/somewhere/home")])  # list-workspaces alone: the front window
         os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
         self.assertEqual(self.call("cmux_log", {"message": "found"}), {"workspace": "workspace:1", "logged": "found"})
-        self.write_config(settings="allow = close")
+        self.write_config(settings="allow = organize, close")
         self.assertIn("own workspace", self.refused("cmux_close", {"workspace": "workspace:1"}))
 
     def test_move_refuses_pinned_workspaces(self):
@@ -440,7 +440,7 @@ class OwnWorkspaceTests(Base):
 
     def test_close_is_opt_in_and_never_the_own_workspace(self):
         self.assertIn("unknown tool", self.refused("cmux_close", {"workspace": "workspace:2"}))
-        self.write_config(settings="allow = close")
+        self.write_config(settings="allow = organize, close")
         os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
         self.assertIn("own workspace", self.refused("cmux_close", {"workspace": "workspace:1"}))
         self.assertIn("own workspace", self.refused("cmux_close", {"workspace": OWN_ID}))
@@ -449,7 +449,7 @@ class OwnWorkspaceTests(Base):
 
 
 LEAD = "surface:7"
-PANES = """level = team
+PANES = """allow = organize, helpers
             max_panes = 2
             [commands]
             worker = cbox --worker
@@ -471,10 +471,10 @@ class PaneTests(Base):
         names = {t["name"] for t in m.tool_specs(m.load_config())}
         self.assertFalse({n for n in names if n.startswith("cmux_pane")})
         self.assertIn("unknown tool", self.refused("cmux_pane_open", {"command": "worker"}))
-        self.write_config(settings="level = team")
+        self.write_config(settings="allow = helpers")
         with self.assertRaises(m.Refused) as cm:
             m.load_config()
-        self.assertIn("needs a [commands] section", str(cm.exception))
+        self.assertIn("helpers needs a command", str(cm.exception))
 
     def test_open_runs_only_a_named_command_next_to_the_own_pane(self):
         out = self.call("cmux_pane_open", {"command": "worker", "label": "fix-12"})
@@ -747,10 +747,10 @@ class PaneTests(Base):
         self.assertEqual(self.call("cmux_pane_list")["open"], 2)
 
     def test_settings_problems(self):
-        for settings, want in [("level = team\nmax_panes = 0\n[commands]\nw = x", "max_panes must be"),
-                               ("level = team\nmax_panes = 9\n[commands]\nw = x", "from 1 to 8"),
-                               ("level = team\n[commands]\nW! = x", "[commands] w!: a name"),
-                               ("level = team\n[commands]\nw =", "[commands] w must be one command")]:
+        for settings, want in [("allow = helpers\nmax_panes = 0\n[commands]\nw = x", "max_panes must be"),
+                               ("allow = helpers\nmax_panes = 9\n[commands]\nw = x", "from 1 to 8"),
+                               ("allow = helpers\n[commands]\nW! = x", "[commands] w!: a name"),
+                               ("allow = helpers\n[commands]\nw =", "[commands] w must be one command")]:
             self.write_config(settings=settings)
             with self.assertRaises(m.Refused) as cm:
                 m.load_config()
@@ -760,7 +760,7 @@ class PaneTests(Base):
 class ShowTests(Base):
     def setUp(self):
         super().setUp()
-        self.write_config(settings="level = show")
+        self.write_config(settings="allow = show")
         self.folder = os.path.realpath(os.path.join(self.t, "own"))
         os.makedirs(os.path.join(self.folder, "docs"))
         subprocess.run(["git", "init", "-q", self.folder], check=True)
@@ -836,22 +836,17 @@ class ShowTests(Base):
 class TrustTests(Base):
     def setUp(self):
         super().setUp()
-        self.write_config(settings="level = trust\ntrust = screens messages urls history activity\n"
-                                   "[commands]\nworker = cbox")
+        self.write_config(settings="allow = terminals messages web history programs")
         os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
         os.environ["CMUX_SURFACE_ID"] = "surface:7"
 
     def argv(self, cmd):
         return [c["argv"] for c in self.calls() if c["argv"][0] == cmd]
 
-    def test_each_tool_needs_its_group(self):
-        self.write_config(settings="level = trust\ntrust = urls\n[commands]\nworker = cbox")
+    def test_each_tool_needs_its_permission(self):
+        self.write_config(settings="allow = web")
         names = {t["name"] for t in m.tool_specs(m.load_config())}
-        self.assertIn("cmux_browser_open", names)
-        self.assertIn("cmux_pane_open", names)
-        for n, g in m.TRUST_TOOLS.items():
-            if g != "urls":
-                self.assertNotIn(n, names)
+        self.assertEqual({n for n in names if m.TOOL_PERMISSIONS[n]}, {"cmux_browser_open"})
         self.assertIn("unknown tool", self.refused("cmux_screen_read", {"workspace": "workspace:2"}))
 
     def test_screen_read_reads_one_or_every_terminal(self):
@@ -912,145 +907,156 @@ class TrustTests(Base):
         self.assertEqual((content["type"], content["mimeType"], content["data"]), ("image", "image/png", "UE5HREFUQQ=="))
 
 
-class LevelTests(Base):
+class PermissionTests(Base):
     def names(self, settings=""):
         self.write_config(settings=settings)
         return {t["name"] for t in m.tool_specs(m.load_config())}
 
-    def test_every_tool_has_a_level(self):
-        self.assertEqual(set(m.TOOL_LEVELS), {t[0] for t in m.TOOLS})
-        self.assertTrue(set(m.TOOL_LEVELS.values()) <= set(m.LEVELS))
-        self.assertTrue(set(m.TRUST_TOOLS) <= {n for n, lv in m.TOOL_LEVELS.items() if lv == "trust"})
-        self.assertEqual(set(m.TRUST_TOOLS.values()) - set(m.TRUST_GROUPS), set())
+    def test_every_tool_has_a_permission(self):
+        self.assertEqual(set(m.TOOL_PERMISSIONS), {t[0] for t in m.TOOLS})
+        self.assertTrue(set(m.TOOL_PERMISSIONS.values()) - {None} <= set(m.PERMISSIONS))
+        self.assertEqual(set(m.PERMISSION_TEXT), set(m.PERMISSIONS))
+        self.assertEqual(set(m.RISK_TEXT), set(m.RISKY))
 
-    def test_each_level_adds_to_the_one_before(self):
-        cmds = "\n[commands]\nworker = cbox"
-        seen = set()
-        for level in m.LEVELS:
-            trust = "\ntrust = " + " ".join(m.TRUST_GROUPS) if level == "trust" else ""
-            names = self.names(f"level = {level}{trust}{cmds}")
-            self.assertTrue(seen <= names, level)
-            self.assertEqual(names, {n for n, lv in m.TOOL_LEVELS.items()
-                                     if m.at_least(level, lv) and n not in m.ADDON_TOOLS}, level)
-            seen = names
+    def test_what_is_allowed_is_exactly_what_is_listed(self):
+        always = {n for n, p in m.TOOL_PERMISSIONS.items() if p is None}
+        self.assertEqual(self.names("allow ="), always)
+        for p in m.PERMISSIONS:
+            extra = "organize, close" if p == "close" else p
+            cmds = "\n[commands]\nworker = cbox" if p == "helpers" else ""
+            want = always | {n for n, q in m.TOOL_PERMISSIONS.items() if q in extra.replace(",", " ").split()}
+            self.assertEqual(self.names(f"allow = {extra}{cmds}"), want, p)
 
-    def test_signal_offers_only_the_own_entry(self):
-        names = self.names("level = signal")
-        self.assertIn("cmux_status", names)
-        self.assertNotIn("cmux_list", names)
-        self.assertNotIn("cmux_rename", names)
-        self.assertIn("unknown tool", self.refused("cmux_list"))
+    def test_no_allow_line_means_organize(self):
+        self.assertEqual(m.load_config()["allow"], {"organize"})
+        self.assertIn("cmux_list", self.names())
+        self.assertNotIn("cmux_show", self.names())
 
-    def test_default_is_arrange_and_old_allow_panes_means_team(self):
-        self.assertEqual(self.names(), self.names("level = arrange"))
-        self.write_config(settings="allow = panes\n[commands]\nworker = cbox")
-        cfg = m.load_config()
-        self.assertEqual((cfg["level"], cfg["allow"], cfg["panes_alias"]), ("team", set(), True))
+    def test_close_needs_organize(self):
+        self.assertNotIn("cmux_close", self.names("allow = close"))
+        self.assertIn("cmux_close", self.names("allow = organize, close"))
 
-    def test_close_stays_an_add_on(self):
-        self.assertNotIn("cmux_close", self.names("level = trust\ntrust = screens\n[commands]\nw = x"))
-        self.assertIn("cmux_close", self.names("level = show\nallow = close"))
-        self.assertNotIn("cmux_close", self.names("level = signal\nallow = close"))  # like trust =: ignored below
-
-    def test_trust_groups_must_be_named(self):
-        for settings, want in [("level = everything", "level = everything is unknown"),
-                               ("level = trust", "level = trust needs the groups"),
-                               ("level = trust\ntrust = all", "trust = all is unknown"),
-                               ("level = show\nallow = panes", "allow = panes is the old name of level = team")]:
+    def test_unknown_names_say_how_to_fix(self):
+        for settings, want in [("allow = everything", "allow = everything is unknown"),
+                               ("allow = panes", "easiest: cmux-safe-mcp setup"),
+                               ("level = trust", "[settings] level is unknown"),
+                               ("allow = helpers", "run cmux-safe-mcp setup")]:
             self.write_config(settings=settings)
             with self.assertRaises(m.Refused) as cm:
                 m.load_config()
             self.assertIn(want, str(cm.exception), settings)
 
-    def test_trust_line_is_ignored_below_trust(self):
-        self.assertEqual(self.names("level = show\ntrust = screens urls"), self.names("level = show"))
-        self.write_config(settings="level = team\ntrust = screens\n[commands]\nworker = cbox")
+    def test_instructions_say_when_terminals_are_readable(self):
+        self.write_config(settings="allow = terminals")
+        self.assertIn("read any terminal", m.instructions(m.load_config()))
+        self.write_config()
         self.assertIn("cannot type into terminals or read them", m.instructions(m.load_config()))
-        p = subprocess.run([sys.executable, SCRIPT, "check"], capture_output=True, text=True, timeout=30,
-                           env=os.environ)
-        self.assertIn("level team", p.stdout)
-        self.assertIn("trust = is ignored below level = trust", p.stdout)
-        self.assertNotIn("⚠", p.stdout)
 
     def check(self, *flags):
         return subprocess.run([sys.executable, SCRIPT, "check", *flags], capture_output=True, text=True,
                               timeout=30, env=os.environ).stdout
 
-    def test_check_is_short_and_names_the_trusted_groups(self):
-        self.write_config(settings="allow = panes\n[commands]\nworker = cbox")
-        out = self.check()
-        self.assertIn("✔ ready: level team", out)
-        self.assertIn("replace allow = panes with level = team", out)
-        self.write_config(settings="level = trust\ntrust = screens, urls\n[commands]\nworker = cbox")
+    def test_check_says_in_words_what_the_agent_may_do(self):
+        self.write_config(settings="allow = organize, show, terminals, web")
         out = self.check()
         self.assertLessEqual(len(out.splitlines()), 4, out)
-        self.assertIn("⚠ the agent may also read any terminal and open web pages", out)
+        self.assertIn("✔ ready: 2 workspaces", out)
+        self.assertIn("the agent may: notify you, see and organize your workspaces, show you files", out)
+        self.assertIn("⚠ also: read any terminal, open web pages", out)
         self.assertNotIn("cmux_list", out)
         out = self.check("-v")
-        self.assertIn("⚠ screens: " + m.TRUST_RISKS["screens"], out)
-        self.assertNotIn("history:", out)
+        self.assertIn("allow: organize, show, terminals, web", out)
         self.assertIn("cmux_list", out)
+        self.write_config(settings="allow =")
+        self.assertNotIn("⚠", self.check())
 
 
-class LevelCommandTests(Base):
-    def run_level(self, args, answers=()):
+class SetupTests(Base):
+    def setup(self, *answers):
         said, answers = [], list(answers)
-        code = m.level_cmd(args, ask=lambda prompt: (said.append(prompt), answers.pop(0))[1], say=said.append)
+        code = m.setup_cmd(ask=lambda prompt: (said.append(prompt), answers.pop(0))[1], say=said.append)
+        self.assertEqual(answers, [], "unused answers")
         return code, "\n".join(said)
 
     def settings(self):
         with open(os.environ["CMUX_SAFE_MCP_CONFIG"]) as f:
             return f.read()
 
-    def test_menu_picks_a_level_and_keeps_the_rest_of_the_file(self):
+    def test_the_screen_lists_permissions_with_risks_and_settings(self):
+        code, out = self.setup("")
+        self.assertEqual(code, 0, out)
+        for want in ("What may the agent do in cmux?", "   1 [x] See and organize your workspaces",
+                     "   3 [ ] Start helper agents in panes beside it", "  Riskier, only if you need them:",
+                     "⚠ may see passwords and tokens on screen", "  10 Repos the agent may open",
+                     "github: my-org/*, someone/notes", "  14 Helper panes at once", "60 %",
+                     "Type a number to change it, Enter to save:", "✔ saved"):
+            self.assertIn(want, out)
+
+    def test_numbers_switch_permissions_and_comments_stay(self):
         with open(os.environ["CMUX_SAFE_MCP_CONFIG"], "a") as f:
             f.write("# my comment\n")
-        code, out = self.run_level([], ["3"])
+        code, out = self.setup("2", "5", "1", "")
         self.assertEqual(code, 0, out)
-        self.assertIn("2 arrange  + see, open and label workspaces    ← now", out)
-        self.assertIn("✔ level show", out)
-        self.assertEqual(m.load_config()["level"], "show")
+        self.assertEqual(m.load_config()["allow"], {"show", "terminals"})
         self.assertIn("# my comment", self.settings())
-        self.assertIn("[github]", self.settings())
-        code, out = self.run_level([], [""])  # Enter keeps it
-        self.assertEqual(m.load_config()["level"], "show")
-        self.assertEqual(self.settings().count("level ="), 1)
+        self.assertIn("⚠ also: read any terminal", out)
+        code, out = self.setup("")
+        self.assertEqual(self.settings().count("allow ="), 1)
 
-    def test_trust_extras_are_toggled_by_number(self):
-        self.write_config(settings="[commands]\nworker = cbox")
-        code, out = self.run_level([], ["5", "1 3", "3 2", ""])
-        self.assertEqual(code, 0, out)
-        cfg = m.load_config()
-        self.assertEqual((cfg["level"], cfg["trust"]), ("trust", {"screens", "messages"}))
-        self.assertIn("✔ level trust: read any terminal, message other agents", out)
-        self.assertIn("1 [x] read any terminal", out)
-        code, out = self.run_level([], ["5", "1 2", ""])  # nothing left
-        self.assertEqual(code, 1)
-        self.assertIn("needs at least one extra", out)
-        self.assertEqual(m.load_config()["trust"], {"screens", "messages"})
+    def test_close_brings_organize_and_organize_off_takes_close(self):
+        self.setup("1", "4", "")
+        self.assertEqual(m.load_config()["allow"], {"organize", "close"})
+        self.setup("1", "")
+        self.assertEqual(m.load_config()["allow"], set())
 
-    def test_team_asks_for_a_pane_command_when_there_is_none(self):
-        code, out = self.run_level([], ["4", "cbox"])
-        self.assertEqual(code, 0, out)
+    def test_helpers_ask_for_a_command_when_none_is_set(self):
+        code, out = self.setup("3", "cbox", "")
         cfg = m.load_config()
-        self.assertEqual((cfg["level"], cfg["commands"]), ("team", {"worker": "cbox"}))
+        self.assertEqual((cfg["allow"], cfg["commands"]), ({"organize", "helpers"}, {"worker": "cbox"}))
         self.write_config()
-        self.assertEqual(self.run_level(["team"])[0], 1)
+        code, out = self.setup("3", "", "")
+        self.assertIn("helpers need a command", out)
+        self.assertEqual(m.load_config()["allow"], {"organize"})
 
-    def test_quick_switch_by_number_or_name_and_old_allow_panes_goes(self):
-        self.write_config(settings="allow = panes close\n[commands]\nworker = cbox")
-        self.assertEqual(self.run_level(["2"])[0], 0)
+    def test_settings_rows_ask_for_a_value_and_check_it(self):
+        code, out = self.setup("12", "cbox", "14", "9", "14", "6", "15", "75", "11", "relative", "")
+        self.assertEqual(code, 0, out)
         cfg = m.load_config()
-        self.assertEqual((cfg["level"], cfg["allow"], cfg["panes_alias"]), ("arrange", {"close"}, False))
-        self.assertEqual(self.run_level(["trust", "screens,", "urls"])[0], 0)
-        self.assertEqual(m.load_config()["trust"], {"screens", "urls"})
-        self.assertEqual(self.run_level(["signal"])[0], 0)
-        self.assertEqual(m.load_config()["trust"], {"screens", "urls"})  # kept, ignored below trust
-        for bad in (["9"], ["everything"], ["show", "screens"], ["trust", "all"]):
-            self.assertEqual(self.run_level(bad)[0], 1, bad)
-        self.write_config(settings="allow = panes\n[commands]\nworker = cbox")
-        self.run_level(["4"])
-        self.assertNotIn("allow", self.settings())
+        self.assertEqual((cfg["command"], cfg["max_panes"], cfg["lead_width"]), ("cbox", 6, 75))
+        self.assertIn("Helper panes at once: 1 to 8 — kept as it was", out)
+        self.assertIn("Folder for repos: an absolute path", out)
+        self.setup("12", "none", "")
+        self.assertEqual(m.load_config()["command"], "")
+        self.assertNotIn("command", self.settings())
+
+    def test_repos_keep_change_remove_and_add_hosts(self):
+        code, out = self.setup("10", "my-user/*", "gitlab", "my-group/*", "")
+        self.assertEqual(code, 0, out)
+        cfg = m.load_config()
+        self.assertEqual([(n, src["repos"]) for n, src in cfg["sources"]],
+                         [("github", "my-user/*"), ("gitlab", "my-group/*")])
+        self.assertEqual(cfg["sources"][1][1]["clone"], "git@gitlab.com:{repo}.git")
+        self.setup("10", "none", "", "codeberg", "me/*", "git@codeberg.org:{repo}.git", "")
+        cfg = m.load_config()
+        self.assertEqual([(n, src["clone"]) for n, src in cfg["sources"]],
+                         [("gitlab", "git@gitlab.com:{repo}.git"), ("codeberg", "git@codeberg.org:{repo}.git")])
+        self.assertNotIn("[github]", self.settings())
+        code, out = self.setup("10", "not a pattern", "", "", "")
+        self.assertIn("kept as it was", out)
+
+    def test_first_run_creates_the_file(self):
+        os.remove(os.environ["CMUX_SAFE_MCP_CONFIG"])
+        code, out = self.setup("10", "github", "my-user/*", "")
+        self.assertIn("none yet", out)
+        cfg = m.load_config()
+        self.assertEqual((cfg["allow"], cfg["sources"][0][0]), ({"organize"}, "github"))
+
+    def test_unknown_settings_are_dropped_and_said(self):
+        self.write_config(settings="level = trust\ntrust = screens")
+        code, out = self.setup("")
+        self.assertEqual(code, 0, out)
+        self.assertIn("dropped settings cmux-safe-mcp doesn't know: level, trust", out)
+        self.assertNotIn("level", self.settings())
 
     def test_a_linked_settings_file_stays_a_link(self):
         real = os.path.join(self.t, "dotfiles", "config")
@@ -1058,31 +1064,27 @@ class LevelCommandTests(Base):
         shutil.move(os.environ["CMUX_SAFE_MCP_CONFIG"], real)
         os.chmod(real, 0o600)
         os.symlink(real, os.environ["CMUX_SAFE_MCP_CONFIG"])
-        code, out = self.run_level(["3"])
+        code, out = self.setup("2", "")
         self.assertEqual(code, 0, out)
         self.assertTrue(os.path.islink(os.environ["CMUX_SAFE_MCP_CONFIG"]))
         with open(real) as f:
-            self.assertIn("level = show", f.read())
+            self.assertIn("allow = organize, show", f.read())
         self.assertEqual(os.stat(real).st_mode & 0o777, 0o600)
-        self.assertEqual(os.listdir(os.path.dirname(real)), ["config"])  # no temp file left
+        self.assertEqual(os.listdir(os.path.dirname(real)), ["config"])
 
     def test_a_broken_result_is_never_saved(self):
-        self.write_config(settings="bogus = 1")
+        self.write_config(settings="max_panes = lots")
         before = self.settings()
-        code, out = self.run_level(["3"])
+        code, out = self.setup("")
         self.assertEqual(code, 1)
         self.assertIn("not saved", out)
         self.assertEqual(self.settings(), before)
 
-    def test_without_a_terminal_it_needs_a_level(self):
-        p = subprocess.run([sys.executable, SCRIPT, "level"], capture_output=True, text=True, timeout=30,
+    def test_setup_needs_a_terminal(self):
+        p = subprocess.run([sys.executable, SCRIPT, "setup"], capture_output=True, text=True, timeout=30,
                            env=os.environ, stdin=subprocess.DEVNULL)
         self.assertEqual(p.returncode, 1)
-        self.assertIn("give a level", p.stdout)
-        p = subprocess.run([sys.executable, SCRIPT, "level", "1"], capture_output=True, text=True, timeout=30,
-                           env=os.environ, stdin=subprocess.DEVNULL)
-        self.assertEqual(p.returncode, 0, p.stdout)
-        self.assertEqual(m.load_config()["level"], "signal")
+        self.assertIn("run it in a terminal", p.stdout)
 
 
 class ConfigTests(Base):
@@ -1141,13 +1143,13 @@ class ProtocolTests(Base):
         self.assertTrue(out[0]["result"]["isError"])
         self.assertIn("bogus is unknown", out[0]["result"]["content"][0]["text"])
 
-    def test_help_lists_the_commands_and_levels(self):
+    def test_help_lists_the_commands(self):
         for arg in ("help", "--help", "-h"):
             p = subprocess.run([sys.executable, SCRIPT, arg], capture_output=True, text=True, timeout=30, env=os.environ)
             self.assertEqual(p.returncode, 0)
-            for want in ("cmux-safe-mcp level ", "cmux-safe-mcp check [-v]", "5 trust    + extras you pick",
-                         "Extras for 5: screens, messages, urls, history, activity"):
+            for want in ("cmux-safe-mcp setup ", "cmux-safe-mcp check [-v]", "Settings: "):
                 self.assertIn(want, p.stdout)
+            self.assertNotIn("[settings]", p.stdout)
         p = subprocess.run([sys.executable, SCRIPT, "bogus"], capture_output=True, text=True, timeout=30, env=os.environ)
         self.assertEqual(p.returncode, 2)
 

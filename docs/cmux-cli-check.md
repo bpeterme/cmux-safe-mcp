@@ -1,6 +1,6 @@
 # cmux CLI check for the pane tools
 
-The pane tools (`level = team`) call the cmux CLI with the exact arguments
+The pane tools (`allow = helpers`) call the cmux CLI with the exact arguments
 below. The tests pin them with a fake cmux (`PaneTests` in
 `tests/test_cmux_safe_mcp.py`); this page checks them against a real cmux.
 
@@ -116,17 +116,18 @@ cmux read-screen --workspace "$WS" --surface "$P" --lines 1                     
 If a line does not do what its comment says, note the line and cmux's output:
 the pane tool that uses that call needs a fix.
 
-## Checklist for the levels (dev-branch test)
+## Checklist for the permissions (dev-branch test)
 
-Set `level = trust` and `trust = screens, messages, urls, history, activity` in
-the settings, keep your `[commands]`, run `cmux-safe-mcp check` (it names all
-five in one ⚠ line), then start a new agent session in a cmux workspace. When its folder holds several
-repos, give `repo` (e.g. `cmux-safe-mcp`) to `cmux_pr`, `cmux_show` diff and `cmux_comments`. Ask the agent to call each tool
-and compare:
+Run `cmux-safe-mcp setup` in a Mac terminal and tick all nine boxes (helpers
+asks for a command: `cbox`). Enter saves and runs check: five risky ones in one
+⚠ line. Then start a new agent session in a cmux workspace. When its folder
+holds several repos, give `repo` (e.g. `cmux-safe-mcp`) to `cmux_pr`,
+`cmux_show` diff and `cmux_comments`. Ask the agent to call each tool and
+compare:
 
 | Call | Expected |
 |------|----------|
-| `cmux_tab_rename` title `levels test` | this session's tab reads `levels test` |
+| `cmux_tab_rename` title `permissions test` | this session's tab reads `permissions test` |
 | `cmux_todo` add `step one`, list, start 1, check 1, rm 1 | the item shows up in the sidebar checklist, goes in progress, done, gone |
 | `cmux_pr` number = the open PR, then null | the sidebar shows the PR, then it's gone |
 | `cmux_flash` | this session's tab flashes |
@@ -146,10 +147,11 @@ and compare:
 | `cmux_activity` processes, notifications, events | each returns within a few seconds; events: the events of those 2 seconds, or "no events in the last 2 seconds" |
 | `cmux_window_new`, then any own-workspace tool (e.g. `cmux_log`) | still works while the new window is in front |
 
-Then set `level = signal`: the agent only sees the signal tools (`cmux_list` is
-gone).
+Then untick everything in `cmux-safe-mcp setup`: a new session has only the
+nine always-on tools (`cmux_notify`, `cmux_status`, `cmux_progress`,
+`cmux_log`, `cmux_tab_rename`, `cmux_todo`, `cmux_pr`, `cmux_flash`,
+`cmux_usage`).
 
-`cmux-safe-mcp level` in a Mac terminal: the menu marks the current level;
-pick 5, toggle extras by number, Enter saves. With the settings file linked
-into a dotfiles repo, `ls -l` still shows the link afterwards and `git diff` in
-the dotfiles repo shows the changed lines only.
+With the settings file linked into a dotfiles repo, `ls -l` still shows the
+link after setup saves, and `git diff` in the dotfiles repo shows only the
+changed lines.

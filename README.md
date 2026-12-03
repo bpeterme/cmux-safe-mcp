@@ -2,10 +2,9 @@
 
 An MCP server with only the safe parts of [cmux](https://cmux.com): your agent
 can list, open, arrange and label workspaces and tell you when it's done, but
-it can never type into your terminals or run a command of its choice. You pick
-how far it goes, from only its own sidebar entry up to running a team: panes
-with commands you named, which only it drives. Reading other terminals and the
-like stays off unless you name it.
+it can never type into your terminals or run a command of its choice. You tick
+what it may do in a menu, from organizing workspaces to helper agents in panes
+beside it; reading other terminals and the like stays off unless you tick it.
 
 Made for agents you don't want at your keyboard, like an agent in a container
 ([cbox](https://github.com/bpeterme/claudebox)) or any agent with its
@@ -22,69 +21,77 @@ cmux-safe-mcp offers a short, fixed list of actions instead. Every action maps
 to one fixed cmux command, and the agent only fills in checked values: a
 workspace ref, a title, a color.
 
-## Levels
-
-You choose how far the agent may go. Each level adds to the one before.
-Pick it in a menu, which also writes it into your settings (through a link,
-e.g. into your dotfiles, the link stays):
+## What the agent may do
 
 ```sh
-cmux-safe-mcp level        # the menu; or straight away: cmux-safe-mcp level 3
+cmux-safe-mcp setup
 ```
 
-| Level | The agent may |
-|-------|---------------|
-| `signal` | write only to its own sidebar entry: notifications, status, progress, log |
-| `arrange` (default) | + see workspace titles, folders and colors (never what's in them), open your repos, label and arrange workspaces |
-| `show` | + show *you* files and diffs from its own folder |
-| `team` | + open panes that run a command you named, and type into, read and close only those |
-| `trust` | + only the extras you pick, each with its risk (below) |
+```
+What may the agent do in cmux?
+Always on: notify you and show its progress in its own sidebar entry.
+   1 [x] See and organize your workspaces
+   2 [ ] Show you files and code changes next to it
+   3 [ ] Start helper agents in panes beside it
+   4 [ ] Close workspaces (never its own)
+  Riskier, only if you need them:
+   5 [ ] Read any terminal            ⚠ may see passwords and tokens on screen
+   6 [ ] Message other agents         ⚠ could talk them into doing things
+   7 [ ] Open web pages               ⚠ could send data out in the address
+   8 [ ] Read past agent sessions     ⚠ sees other projects' conversations
+   9 [ ] See all running programs     ⚠ sees other projects' notifications too
 
-In the settings this is one line, `level = arrange`.
+Settings:
+  10 Repos the agent may open       github: my-user/*
+  11 Folder for repos               ~/Workspace
+  12 What a new workspace runs      cbox
+  13 What a helper pane runs        cbox
+  14 Helper panes at once           4
+  15 Width the agent's pane keeps   60 %
 
-**`trust`** turns on nothing by itself: pick the extras you trust the agent
-with. The menu asks; or name them: `cmux-safe-mcp level 5 screens urls`. Each
-one gives the agent something the levels below never do. In the settings:
-
-```ini
-[settings]
-level = trust
-trust = screens, urls      # kept, but ignored, at the lower levels
+Type a number to change it, Enter to save:
 ```
 
-| Group | Tools | The risk |
-|-------|-------|----------|
-| `screens` | `cmux_screen_read` (any terminal), `cmux_screenshot` (the front cmux window) | Whatever is on screen: tokens, `env` output, other projects' work |
-| `messages` | `cmux_agent_message`, `cmux_agent_inbox` | It can talk an agent with more rights into doing something |
-| `urls` | `cmux_browser_open` (a page in a new browser pane; no clicking, typing or reading it) | Data can leave your Mac in the address |
-| `history` | `cmux_history` (cmux's agent sessions, and a search in them) | Other agents' transcripts |
-| `activity` | `cmux_activity` (all processes, all notifications, recent cmux events) | Process names, other projects' notification text |
+What is ticked is exactly what is allowed. Enter saves and runs
+`cmux-safe-mcp check`. Setup also creates the settings file the first time,
+and writes through a link (e.g. into your dotfiles): the link stays.
+
+In the settings file the boxes are one line, e.g.
+`allow = organize, show, helpers`. The names, in box order: `organize`,
+`show`, `helpers`, `close`, `terminals`, `messages`, `web`, `history`,
+`programs`. Without an `allow` line: `organize`.
 
 ## Tools
 
-| Tool | Level | What it does |
+| Tool | Box | What it does |
 |------|-------|--------------|
-| `cmux_notify` | signal | Shows you a notification ("tests pass", "needs your input") |
-| `cmux_status`, `cmux_progress`, `cmux_log` | signal | A short status, a progress bar or a log line in the agent's own sidebar entry |
-| `cmux_todo` | signal | Adds, starts, checks, unchecks, removes or lists items of the checklist in the agent's own sidebar entry (never clears it: your items are there too) |
-| `cmux_pr` | signal | Links a pull request in the agent's own sidebar entry, by number. cmux looks it up with your `gh`, in the agent's own folder (or `repo`, a git repo inside it), so only that repo's PRs work |
-| `cmux_flash` | signal | Flashes the agent's own tab, or a pane it opened |
-| `cmux_usage` | signal | CPU and memory of the agent's own workspace, per pane, without process lists |
-| `cmux_tab_rename` | signal | Renames the agent's own tab, or the tab of a pane it opened |
-| `cmux_list` | arrange | All workspaces: ref, title, color, description, folder, pinned, selected; `this_session` marks the agent's own |
-| `cmux_open` | arrange | Opens a repo in a new workspace named after it, colored, in `~/Workspace/<name>`. Clones it first when missing |
-| `cmux_select` | arrange | Switches to a workspace |
-| `cmux_rename`, `cmux_color`, `cmux_describe`, `cmux_pin`, `cmux_move` | arrange | Labels and arranges workspaces; `cmux_move` puts one at a place in the sidebar (not pinned ones: they stay at the top) |
-| `cmux_window_list`, `cmux_window_new` | arrange | Lists cmux windows, opens a new one; `cmux_list` takes a window, `cmux_move` moves a workspace to one |
-| `cmux_close` | arrange | Closes a workspace. **Off** unless your settings also say `allow = close`; never the agent's own |
+| `cmux_notify` | always | Shows you a notification ("tests pass", "needs your input") |
+| `cmux_status`, `cmux_progress`, `cmux_log` | always | A short status, a progress bar or a log line in the agent's own sidebar entry |
+| `cmux_todo` | always | Adds, starts, checks, unchecks, removes or lists items of the checklist in the agent's own sidebar entry (never clears it: your items are there too) |
+| `cmux_pr` | always | Links a pull request in the agent's own sidebar entry, by number. cmux looks it up with your `gh`, in the agent's own folder (or `repo`, a git repo inside it), so only that repo's PRs work |
+| `cmux_flash` | always | Flashes the agent's own tab, or a pane it opened |
+| `cmux_usage` | always | CPU and memory of the agent's own workspace, per pane, without process lists |
+| `cmux_tab_rename` | always | Renames the agent's own tab, or the tab of a pane it opened |
+| `cmux_list` | organize | All workspaces: ref, title, color, description, folder, pinned, selected; `this_session` marks the agent's own |
+| `cmux_open` | organize | Opens a repo in a new workspace named after it, colored, in `~/Workspace/<name>`. Clones it first when missing |
+| `cmux_select` | organize | Switches to a workspace |
+| `cmux_rename`, `cmux_color`, `cmux_describe`, `cmux_pin`, `cmux_move` | organize | Labels and arranges workspaces; `cmux_move` puts one at a place in the sidebar (not pinned ones: they stay at the top) |
+| `cmux_window_list`, `cmux_window_new` | organize | Lists cmux windows, opens a new one; `cmux_list` takes a window, `cmux_move` moves a workspace to one |
+| `cmux_close` | close | Closes a workspace, never the agent's own; also needs organize |
 | `cmux_show` | show | Shows you a markdown file, or a git diff (unstaged, staged or against a branch), from the agent's own folder in a viewer next to its pane; for a folder of several repos, `repo` picks one inside it. Never a file outside that folder, never a URL; the agent doesn't get the content back |
 | `cmux_comments` | show | The review comments you left in cmux's diff viewer for the agent's own repo (or `repo` inside its folder) |
-| `cmux_pane_open`, `cmux_pane_list` | team | Opens a pane that runs a command you named in `[commands]`: the first right of the agent's own, more stacked in that column (up to 4), then a second column of up to 4. The agent's pane keeps its full height and `lead_width` percent of the width; with two columns, it and each column get a third; lists the panes it opened and the command names |
-| `cmux_pane_send`, `cmux_pane_key`, `cmux_pane_read`, `cmux_pane_close` | team | Types a line, presses a key (Enter, Escape, Tab, Up, Down, Ctrl-C), reads the screen, closes — only in panes this session opened |
-| `cmux_pane_swap` | team | Swaps the places of two panes this session opened |
-| `cmux_pane_focus`, `cmux_pane_resize` | team | Puts the keyboard focus on a pane, or makes it wider, narrower, taller or shorter — only panes this session opened; the agent's own pane may give or take the space, no other session's |
+| `cmux_pane_open`, `cmux_pane_list` | helpers | Opens a pane that runs a command you named in `[commands]`: the first right of the agent's own, more stacked in that column (up to 4), then a second column of up to 4. The agent's pane keeps its full height and `lead_width` percent of the width; with two columns, it and each column get a third; lists the panes it opened and the command names |
+| `cmux_pane_send`, `cmux_pane_key`, `cmux_pane_read`, `cmux_pane_close` | helpers | Types a line, presses a key (Enter, Escape, Tab, Up, Down, Ctrl-C), reads the screen, closes — only in panes this session opened |
+| `cmux_pane_swap` | helpers | Swaps the places of two panes this session opened |
+| `cmux_pane_focus`, `cmux_pane_resize` | helpers | Puts the keyboard focus on a pane, or makes it wider, narrower, taller or shorter — only panes this session opened; the agent's own pane may give or take the space, no other session's |
 
-**Never offered, at any level:** typing or pasting into any terminal the agent
+| `cmux_screen_read`, `cmux_screenshot` | terminals ⚠ | The last lines of any terminal in a workspace; a picture of the front cmux window |
+| `cmux_agent_message`, `cmux_agent_inbox` | messages ⚠ | Sends a message to the agent in another workspace; reads the messages sent to this session |
+| `cmux_browser_open` | web ⚠ | Opens a web page in a new browser pane, for you to look at; no clicking, typing or reading it |
+| `cmux_history` | history ⚠ | cmux's agent sessions, and a search in them |
+| `cmux_activity` | programs ⚠ | All processes, all notifications, or recent cmux events |
+
+**Never offered, whatever you tick:** typing or pasting into any terminal the agent
 did not open itself (its own included), running a command of its choice (new
 workspaces and panes run only commands from *your* settings), sudo, hooks,
 automation, raw socket calls, changing settings, browser automation (scripts,
@@ -123,7 +130,9 @@ in your MCP entries to plain `cmux-safe-mcp`.
 
 ### 1. Settings
 
-Create `~/.config/cmux-safe-mcp/config` (see [`config.example`](config.example)):
+Run `cmux-safe-mcp setup`: it asks for everything and creates
+`~/.config/cmux-safe-mcp/config`. Or write it yourself (see
+[`config.example`](config.example)):
 
 ```ini
 [settings]
@@ -140,20 +149,18 @@ clone   = git@gitlab.com:{repo}.git
 
 `repos` is the list of what the agent may open.
 
-**A team of agents** (`level = team`): let the agent open panes beside its
-own, for example one worker agent per task.
+**Helper agents** (box 3): let the agent open panes beside its own, for
+example one worker agent per task.
 
 ```ini
 [settings]
-level     = team
+allow     = organize, helpers
 max_panes = 4                  # panes open at once on this Mac (1-8, default 4)
 lead_width = 60                # the agent's pane keeps this % of the width next to one column (50-90, default 60)
 
 [commands]                     # what a pane may run; the agent picks a name
 worker    = cbox
 ```
-
-`allow = panes`, the old way to say `level = team`, works until 2027-03-31.
 
 A pane runs its command with `exec`: it closes when the command ends. Only the
 session that opened a pane can type into it, read it or close it; a session
