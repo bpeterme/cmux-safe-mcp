@@ -115,3 +115,35 @@ cmux read-screen --workspace "$WS" --surface "$P" --lines 1                     
 
 If a line does not do what its comment says, note the line and cmux's output:
 the pane tool that uses that call needs a fix.
+
+## Checklist for the levels (dev-branch test)
+
+Set `level = trust` and `trust = screens, messages, urls, history, activity` in
+the settings, keep your `[commands]`, run `cmux-safe-mcp check` (each group has
+a ⚠ line), then start a new agent session in a cmux workspace whose folder is a
+git repo with a markdown file and an open PR. Ask the agent to call each tool
+and compare:
+
+| Call | Expected |
+|------|----------|
+| `cmux_tab_rename` title `levels test` | this session's tab reads `levels test` |
+| `cmux_todo` add `step one`, list, start 1, check 1, rm 1 | the item shows up in the sidebar checklist, goes in progress, done, gone |
+| `cmux_pr` number = the open PR, then null | the sidebar shows the PR, then it's gone |
+| `cmux_flash` | this session's tab flashes |
+| `cmux_usage` | CPU/memory lines for **this workspace only**, no process rows |
+| `cmux_window_list`, `cmux_window_new`, `cmux_move` workspace + window | a new window opens; the workspace moves there |
+| `cmux_list` window = the new window's id | only that window's workspaces |
+| `cmux_show` file = a markdown file | a viewer opens right of this session's pane |
+| `cmux_show` diff = unstaged, then branch with base `main` | a diff viewer opens each time |
+| `cmux_comments` (leave a comment in the diff viewer first) | the comment with file and lines |
+| `cmux_pane_open` twice, `cmux_pane_swap` | the two panes trade places |
+| `cmux_screen_read` workspace = another workspace | the last lines of each terminal there |
+| `cmux_screenshot` | the agent sees a picture of the front cmux window; no file left in `$TMPDIR` |
+| `cmux_agent_message` to a workspace running an agent | the message arrives there |
+| `cmux_agent_inbox` | messages sent to this session |
+| `cmux_browser_open` url `https://example.com` | a browser pane right of this session's pane, not focused |
+| `cmux_history`, then query = a word from an old session | session list; matches |
+| `cmux_activity` processes, notifications, events | each returns within a few seconds (events must not hang) |
+
+Then set `level = signal`: the agent only sees the signal tools (`cmux_list` is
+gone).
