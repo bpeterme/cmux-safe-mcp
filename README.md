@@ -2,9 +2,10 @@
 
 An MCP server with only the safe parts of [cmux](https://cmux.com): your agent
 can list, open, arrange and label workspaces and tell you when it's done, but
-it can never type into your terminals, run a command of its choice or read
-their screens. If you allow it, it can run a team: open panes with commands
-you named, and drive only those.
+it can never type into your terminals or run a command of its choice. You pick
+how far it goes, from only its own sidebar entry up to running a team: panes
+with commands you named, which only it drives. Reading other terminals and the
+like stays off unless you name it.
 
 Made for agents you don't want at your keyboard, like an agent in a container
 ([cbox](https://github.com/bpeterme/claudebox)) or any agent with its
@@ -38,6 +39,23 @@ adds to the one before:
 [settings]
 level = arrange
 ```
+
+**`trust`** turns on nothing by itself: name the groups you trust the agent
+with. Each one gives it something the levels below never do:
+
+```ini
+[settings]
+level = trust
+trust = screens, urls
+```
+
+| Group | Tools | The risk |
+|-------|-------|----------|
+| `screens` | `cmux_screen_read` (any terminal), `cmux_screenshot` (the front cmux window) | Whatever is on screen: tokens, `env` output, other projects' work |
+| `messages` | `cmux_agent_message`, `cmux_agent_inbox` | It can talk an agent with more rights into doing something |
+| `urls` | `cmux_browser_open` (a page next to its pane; no clicking, typing or reading it) | Data can leave your Mac in the address |
+| `history` | `cmux_history` (cmux's agent sessions, and a search in them) | Other agents' transcripts |
+| `activity` | `cmux_activity` (all processes, all notifications, recent cmux events) | Process names, other projects' notification text |
 
 ## Tools
 

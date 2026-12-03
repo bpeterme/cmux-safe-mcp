@@ -32,6 +32,13 @@ below. The tests pin them with a fake cmux (`PaneTests` in
 | `cmux_window_list`, `cmux_window_new` | `list-windows --json`; `new-window` (prints `OK <window id>`) |
 | `cmux_move` (window) | `move-workspace-to-window --workspace <ws> --window <id>` |
 | `cmux_pane_swap` | `list-panes` lookup for both, then `swap-pane --workspace <ws> --pane <pane:N> --target-pane <pane:M> --focus false` |
+| `cmux_screen_read` | `list-panes --workspace <ws> --json` (without surface), then `read-screen --workspace <ws> --surface <s> --lines <1-200>` per terminal |
+| `cmux_screenshot` | `shot --format png --max-width 1600 --out <temp file>`; the server reads and deletes the file |
+| `cmux_agent_message` | `agent message <ws> --from <own workspace title> -- <text>` |
+| `cmux_agent_inbox` | `agent inbox --surface <own> [--mark-read]` |
+| `cmux_browser_open` | `browser open <http(s) url> --workspace <ws> --surface <own> --focus false` |
+| `cmux_history` | `vault sessions --limit <n>`; `vault search <query> --limit <n>` |
+| `cmux_activity` | `top --all --processes`; `list-notifications`; `events --limit 100 --timeout 2 --no-ack --no-heartbeat` |
 | `cmux_move` | `list-workspaces --json` (pinned ones are refused), then `reorder-workspace --workspace <ws> --index <0-999>` |
 | (every pane tool) | `read-screen --workspace <ws> --surface <p> --lines 1` to see if a pane still exists |
 

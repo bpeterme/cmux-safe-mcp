@@ -48,6 +48,10 @@ FAKE_CMUX = textwrap.dedent("""\
     elif sys.argv[1] == "close-surface":
         open(closed, "a").write(surface() + "\\n")
         print("OK")
+    elif sys.argv[1] == "shot":
+        out = sys.argv[sys.argv.index("--out") + 1]
+        open(out, "wb").write(b"PNGDATA")
+        print(f"10x10 7 {out}")
     elif sys.argv[1] == "list-windows":
         print(json.dumps([{"index": 0, "id": "AAAAAAAA-0000-4000-8000-000000000001", "key": True,
                            "workspace_count": 2, "selected_workspace_id": "x"}]))
@@ -787,6 +791,84 @@ class ShowTests(Base):
     def test_unknown_folder_is_refused(self):
         self.set_list([workspace("workspace:1", "Project A", None, wid=OWN_ID)])
         self.assertIn("no folder", self.refused("cmux_comments"))
+
+
+class TrustTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.write_config(settings="level = trust\ntrust = screens messages urls history activity\n"
+                                   "[commands]\nworker = cbox")
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        os.environ["CMUX_SURFACE_ID"] = "surface:7"
+
+    def argv(self, cmd):
+        return [c["argv"] for c in self.calls() if c["argv"][0] == cmd]
+
+    def test_each_tool_needs_its_group(self):
+        self.write_config(settings="level = trust\ntrust = urls\n[commands]\nworker = cbox")
+        names = {t["name"] for t in m.tool_specs(m.load_config())}
+        self.assertIn("cmux_browser_open", names)
+        self.assertIn("cmux_pane_open", names)
+        for n, g in m.TRUST_TOOLS.items():
+            if g != "urls":
+                self.assertNotIn(n, names)
+        self.assertIn("unknown tool", self.refused("cmux_screen_read", {"workspace": "workspace:2"}))
+
+    def test_screen_read_reads_one_or_every_terminal(self):
+        with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
+            json.dump({"panes": [{"ref": "pane:1", "surface_refs": ["surface:20", "surface:21"]},
+                                 {"ref": "pane:2", "surface_refs": ["bogus"]}]}, f)
+        out = self.call("cmux_screen_read", {"workspace": "workspace:2"})
+        self.assertEqual(out["screens"], {"surface:20": "screen of surface:20", "surface:21": "screen of surface:21"})
+        self.call("cmux_screen_read", {"workspace": "workspace:2", "surface": "surface:5", "lines": 10})
+        self.assertEqual(self.argv("read-screen")[-1],
+                         ["read-screen", "--workspace", "workspace:2", "--surface", "surface:5", "--lines", "10"])
+        self.refused("cmux_screen_read", {"workspace": "workspace:2", "lines": 500})
+        self.refused("cmux_screen_read", {"workspace": "workspace:2", "surface": "--selection"})
+
+    def test_screenshot_comes_back_as_an_image_and_leaves_no_file(self):
+        out = self.call("cmux_screenshot")
+        self.assertEqual(out["_image"], ("image/png", "UE5HREFUQQ=="))
+        path = self.argv("shot")[0][-1]
+        self.assertFalse(os.path.exists(path))
+
+    def test_messages_go_to_a_workspace_with_the_sender_title(self):
+        self.call("cmux_agent_message", {"workspace": "workspace:2", "text": "tests pass on dev"})
+        self.call("cmux_agent_inbox", {"mark_read": True})
+        self.assertEqual(self.argv("agent"), [
+            ["agent", "message", "workspace:2", "--from", "Project A", "--", "tests pass on dev"],
+            ["agent", "inbox", "--surface", "surface:7", "--mark-read"]])
+        self.refused("cmux_agent_message", {"workspace": "workspace:2", "text": "-"})
+
+    def test_browser_opens_only_web_addresses(self):
+        self.call("cmux_browser_open", {"url": "https://example.com/a?b=c"})
+        self.assertEqual(self.argv("browser"), [["browser", "open", "https://example.com/a?b=c", "--workspace",
+                                                 "workspace:1", "--surface", "surface:7", "--focus", "false"]])
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://a b", "--help", "surface:3"]:
+            self.refused("cmux_browser_open", {"url": bad})
+
+    def test_history_and_activity(self):
+        self.call("cmux_history")
+        self.call("cmux_history", {"query": "deploy", "limit": 5})
+        self.call("cmux_activity", {"kind": "notifications"})
+        argv = [c["argv"] for c in self.calls()]
+        self.assertIn(["vault", "sessions", "--limit", "20"], argv)
+        self.assertIn(["vault", "search", "deploy", "--limit", "5"], argv)
+        self.assertIn(["list-notifications"], argv)
+        self.refused("cmux_history", {"query": "--json"})
+        self.refused("cmux_activity", {"kind": "send"})
+
+    def test_instructions_say_when_screens_are_readable(self):
+        self.assertIn("read any terminal", m.instructions(m.load_config()))
+        self.write_config()
+        self.assertIn("cannot type into terminals or read them", m.instructions(m.load_config()))
+
+    def test_screenshot_over_the_protocol_is_image_content(self):
+        p = subprocess.run([sys.executable, SCRIPT], capture_output=True, text=True, timeout=30, env=os.environ,
+                           input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                             "params": {"name": "cmux_screenshot"}}) + "\n")
+        content = json.loads(p.stdout)["result"]["content"][0]
+        self.assertEqual((content["type"], content["mimeType"], content["data"]), ("image", "image/png", "UE5HREFUQQ=="))
 
 
 class LevelTests(Base):

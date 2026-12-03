@@ -16,7 +16,7 @@ Mac), and useful for any MCP client. Settings: ~/.config/cmux-safe-mcp/config.
   cmux-safe-mcp          MCP server on stdin/stdout
   cmux-safe-mcp check    tests the settings and the connection to cmux
 """
-import configparser, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+import base64, configparser, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from fnmatch import fnmatchcase
 
 VERSION = "dev"  # set by the Homebrew formula: the release date (YYYY.MM.DD.N) or HEAD-<sha>
@@ -1093,6 +1093,99 @@ def tool_pane_close(cfg, args):
     return {"closed": ref}
 
 
+# --- trust (level = trust, each tool only with its group in trust =) ---------------
+
+def tool_screen_read(cfg, args):
+    """trust = screens: the last lines of any terminal in a workspace."""
+    w = workspace_arg(cfg, args)
+    lines = args.get("lines", 50)
+    if isinstance(lines, bool) or not isinstance(lines, int) or not 1 <= lines <= READ_LINES_MAX:
+        raise Refused(f"lines must be a number from 1 to {READ_LINES_MAX}")
+    ref = args.get("surface")
+    if ref is not None:
+        if not isinstance(ref, str) or not SURFACE_RE.match(ref):
+            raise Refused("surface must be a ref like surface:12, from cmux_screen_read without surface")
+        refs = [ref]
+    else:
+        refs = [r for p in list_panes(cfg, w) for r in (p.get("surface_refs") or []) if SURFACE_RE.match(r)]
+    return {"workspace": w, "screens": {r: cmux(cfg, ["read-screen", "--workspace", w, "--surface", r,
+                                                      "--lines", str(lines)]) for r in refs}}
+
+
+def tool_screenshot(cfg, args):
+    """trust = screens: a picture of the front cmux window (only cmux's own windows)."""
+    folder = tempfile.mkdtemp(prefix="cmux-safe-mcp-")
+    path = os.path.join(folder, "shot.png")
+    try:
+        cmux(cfg, ["shot", "--format", "png", "--max-width", "1600", "--out", path])
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        raise Refused("cmux shot wrote no picture")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return {"_image": ("image/png", base64.b64encode(data).decode())}
+
+
+def tool_agent_message(cfg, args):
+    """trust = messages: queues a message for the agent in another workspace."""
+    w, text = workspace_arg(cfg, args), text_arg(args, "text", 4000)
+    items = workspaces(cfg)
+    own = own_workspace(items)
+    sender = next((x.get("title") for x in items if own and x.get("ref") == own), None)
+    sender = sender if isinstance(sender, str) and sender and not sender.startswith("-") else "cmux-safe-mcp"
+    return {"sent": cmux(cfg, ["agent", "message", w, "--from", sender[:60], "--", text])}
+
+
+def tool_agent_inbox(cfg, args):
+    """trust = messages: the messages other agents sent to this session."""
+    mark = args.get("mark_read", False)
+    if not isinstance(mark, bool):
+        raise Refused("mark_read must be true or false")
+    return {"inbox": cmux(cfg, ["agent", "inbox", "--surface", own_surface(), *(["--mark-read"] if mark else [])])}
+
+
+URL_RE = re.compile(r"^https?://[^\s\x00-\x1f\x7f]{1,2000}$")
+
+
+def tool_browser_open(cfg, args):
+    """trust = urls: opens a web page in cmux's browser next to this session's pane.
+    No browser automation: the agent can't click, type or read the page."""
+    url = args.get("url")
+    if not isinstance(url, str) or not URL_RE.match(url):
+        raise Refused("url must be one http:// or https:// address without spaces")
+    own = own_or_refuse(cfg)
+    try:
+        near = ["--surface", own_surface()]
+    except Refused:
+        near = []
+    cmux(cfg, ["browser", "open", url, "--workspace", own, *near, "--focus", "false"])
+    return {"opened": url}
+
+
+def tool_history(cfg, args):
+    """trust = history: agent sessions cmux keeps, or a search in them."""
+    query = text_arg(args, "query", 200, required=False)
+    limit = args.get("limit", 20)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise Refused("limit must be a number from 1 to 100")
+    if query is None:
+        return {"sessions": cmux(cfg, ["vault", "sessions", "--limit", str(limit)])}
+    return {"found": cmux(cfg, ["vault", "search", query, "--limit", str(limit)])}
+
+
+ACTIVITY = {"processes": ["top", "--all", "--processes"], "notifications": ["list-notifications"],
+            "events": ["events", "--limit", "100", "--timeout", "2", "--no-ack", "--no-heartbeat"]}
+
+
+def tool_activity(cfg, args):
+    """trust = activity: processes of all workspaces, all notifications, or recent cmux events."""
+    kind = args.get("kind")
+    if kind not in ACTIVITY:
+        raise Refused(f"kind must be one of: {', '.join(ACTIVITY)}")
+    return {kind: cmux(cfg, ACTIVITY[kind])}
+
+
 WS = {"workspace": {"type": "string", "description": "A ref like workspace:12, from cmux_list"}}
 PANE = {"pane": {"type": "string", "description": "A ref like surface:12, from cmux_pane_open"}}
 TOOLS = [
@@ -1178,6 +1271,22 @@ TOOLS = [
     ("cmux_pane_swap", tool_pane_swap, "Swaps the places of two panes this session opened.",
      dict(PANE, **{"with": {"type": "string", "description": "the other pane, a ref like surface:13"}}),
      ["pane", "with"]),
+    ("cmux_screen_read", tool_screen_read, "The last lines on the screen of any terminal in a workspace: one "
+     "surface, or all of them.", dict(WS, surface={"type": "string", "description": "a ref like surface:12 "
+                                                   "(default: every terminal in the workspace)"},
+                                     lines={"type": "integer", "description": f"1 to {READ_LINES_MAX}, default 50"}),
+     ["workspace"]),
+    ("cmux_screenshot", tool_screenshot, "A picture of the front cmux window.", {}, []),
+    ("cmux_agent_message", tool_agent_message, "Sends a message to the agent in another workspace; cmux "
+     "delivers it when that agent can take it.", dict(WS, text={"type": "string"}), ["workspace", "text"]),
+    ("cmux_agent_inbox", tool_agent_inbox, "Messages other agents sent to this session.",
+     {"mark_read": {"type": "boolean"}}, []),
+    ("cmux_browser_open", tool_browser_open, "Opens a web page in cmux's browser next to this session's pane, "
+     "for the user to look at.", {"url": {"type": "string"}}, ["url"]),
+    ("cmux_history", tool_history, "Agent sessions cmux keeps (newest first), or a search in them.",
+     {"query": {"type": "string"}, "limit": {"type": "integer", "description": "1 to 100, default 20"}}, []),
+    ("cmux_activity", tool_activity, "Processes in all workspaces, all cmux notifications, or recent cmux "
+     "events.", {"kind": {"type": "string", "enum": list(ACTIVITY)}}, ["kind"]),
     ("cmux_pane_close", tool_pane_close, "Closes a pane this session opened and ends what runs in it.", PANE, ["pane"]),
 ]
 # The level each tool needs (LEVELS). Every tool has one: a test checks it.
@@ -1191,10 +1300,17 @@ TOOL_LEVELS = {
                      "cmux_pane_focus", "cmux_pane_resize", "cmux_pane_swap", "cmux_pane_close"), "team"),
 }
 ADDON_TOOLS = {"cmux_close": "close"}  # also need their name in allow =
-TRUST_TOOLS = {}  # level trust: also need their group in trust =
+# level trust: each tool also needs its group in trust =
+TRUST_TOOLS = {"cmux_screen_read": "screens", "cmux_screenshot": "screens", "cmux_agent_message": "messages",
+               "cmux_agent_inbox": "messages", "cmux_browser_open": "urls", "cmux_history": "history",
+               "cmux_activity": "activity"}
+TOOL_LEVELS.update(dict.fromkeys(TRUST_TOOLS, "trust"))
 NOTE = ("cmux tools: the user's terminal app on their Mac. Workspaces are tabs in its sidebar. These tools "
         "cannot type into terminals or read them, except panes this session opened with cmux_pane_open "
         "(when the user allows it).")
+NOTE_SCREENS = ("cmux tools: the user's terminal app on their Mac. Workspaces are tabs in its sidebar. These "
+                "tools cannot type into terminals, except panes this session opened with cmux_pane_open; the user "
+                "lets them read any terminal (cmux_screen_read).")
 
 
 def instructions(cfg):
@@ -1202,7 +1318,8 @@ def instructions(cfg):
     defer tool descriptions still show the instructions."""
     tips = cfg["tips"] if cfg else TIPS
     lines = [f"- {n}: {tips[n]}" for n, *_ in tools_for(cfg) if n in tips]
-    return NOTE + ("\n\nWhen to use them (tips the user can change):\n" + "\n".join(lines) if lines else "")
+    note = NOTE_SCREENS if cfg and "screens" in cfg["trust"] else NOTE
+    return note + ("\n\nWhen to use them (tips the user can change):\n" + "\n".join(lines) if lines else "")
 
 
 def tool_on(cfg, name):
@@ -1270,8 +1387,13 @@ def serve(inp=sys.stdin, out=sys.stdout):
             try:
                 if problem:
                     raise Refused(problem)
-                text, failed = json.dumps(call(cfg, params.get("name"), params.get("arguments") or {}),
-                                          indent=2, ensure_ascii=False), False
+                result = call(cfg, params.get("name"), params.get("arguments") or {})
+                if "_image" in result:
+                    mime, data = result["_image"]
+                    reply(mid, result={"content": [{"type": "image", "mimeType": mime, "data": data}],
+                                       "isError": False})
+                    continue
+                text, failed = json.dumps(result, indent=2, ensure_ascii=False), False
             except Refused as e:
                 text, failed = str(e), True
             reply(mid, result={"content": [{"type": "text", "text": text}], "isError": failed})

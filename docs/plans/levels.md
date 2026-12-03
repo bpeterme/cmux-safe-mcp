@@ -1,6 +1,16 @@
 # Plan: access levels
 
-Status: planned, nothing built yet.
+Status: built on `dev` (2026-12-03), flags checked against the cmux source;
+not yet tried on a Mac. Changes from the plan below:
+
+- `cmux_todo` has no `clear`: it would also wipe the user's items.
+- `cmux_pr` runs in the own workspace's folder: cmux asks `gh` about the repo
+  there, so only that repo's PRs (or its fork parent's) can be linked.
+- `cmux_show` passes no positional to `diff` (cmux downloads URLs given there).
+- `rename-window` is not offered: in cmux it renames a workspace.
+- Viewers `cmux_show` and `cmux_browser_open` open are not tracked as the
+  session's panes: the user closes them.
+- `events` has no workspace filter, so it stays in `trust = activity`.
 
 ## Goal
 
