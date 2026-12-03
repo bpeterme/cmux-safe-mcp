@@ -393,6 +393,7 @@ class OwnWorkspaceTests(Base):
     def own_folder(self):
         folder = os.path.realpath(os.path.join(self.t, "own"))
         os.makedirs(folder, exist_ok=True)
+        subprocess.run(["git", "init", "-q", folder], check=True)
         self.set_list([workspace("workspace:1", "Project A", folder, wid=OWN_ID),
                        workspace("workspace:2", "Project B", "/somewhere/b")])
         os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
@@ -762,6 +763,7 @@ class ShowTests(Base):
         self.write_config(settings="level = show")
         self.folder = os.path.realpath(os.path.join(self.t, "own"))
         os.makedirs(os.path.join(self.folder, "docs"))
+        subprocess.run(["git", "init", "-q", self.folder], check=True)
         with open(os.path.join(self.folder, "docs", "plan.md"), "w") as f:
             f.write("# plan\n")
         with open(os.path.join(self.t, "secret.md"), "w") as f:
@@ -810,6 +812,21 @@ class ShowTests(Base):
         self.call("cmux_comments", {"all": True})
         self.assertEqual(self.argv("comments"), [["comments", "list", "--repo", self.folder],
                                                  ["comments", "list", "--repo", self.folder, "--all"]])
+
+    def test_repo_picks_a_git_repo_inside_a_folder_of_repos(self):
+        apps = os.path.realpath(os.path.join(self.t, "apps"))
+        os.makedirs(os.path.join(apps, "notes"))
+        subprocess.run(["git", "init", "-q", os.path.join(apps, "my-app")], check=True)
+        subprocess.run(["git", "init", "-q", os.path.join(self.t, "elsewhere")], check=True)
+        self.set_list([workspace("workspace:1", "Apps", apps, wid=OWN_ID)])
+        self.assertIn("is not a git repo: give repo", self.refused("cmux_comments"))
+        self.call("cmux_comments", {"repo": "my-app"})
+        self.call("cmux_show", {"diff": "staged", "repo": "my-app/"})
+        self.assertEqual(self.argv("comments")[-1], ["comments", "list", "--repo", os.path.join(apps, "my-app")])
+        self.assertEqual(self.argv("diff")[-1][:5], ["diff", "--source", "staged", "--cwd", os.path.join(apps, "my-app")])
+        for bad in ["notes", "../elsewhere", os.path.join(self.t, "elsewhere"), "nope", ""]:
+            self.assertIn("repo must be", self.refused("cmux_comments", {"repo": bad}), bad)
+        self.assertIn("repo is for diff", self.refused("cmux_show", {"file": "x.md", "repo": "my-app"}))
 
     def test_unknown_folder_is_refused(self):
         self.set_list([workspace("workspace:1", "Project A", None, wid=OWN_ID)])

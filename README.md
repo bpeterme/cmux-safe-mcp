@@ -65,7 +65,7 @@ trust = screens, urls
 | `cmux_notify` | signal | Shows you a notification ("tests pass", "needs your input") |
 | `cmux_status`, `cmux_progress`, `cmux_log` | signal | A short status, a progress bar or a log line in the agent's own sidebar entry |
 | `cmux_todo` | signal | Adds, starts, checks, unchecks, removes or lists items of the checklist in the agent's own sidebar entry (never clears it: your items are there too) |
-| `cmux_pr` | signal | Links a pull request in the agent's own sidebar entry, by number. cmux looks it up with your `gh`, in the agent's own folder, so only that repo's PRs work |
+| `cmux_pr` | signal | Links a pull request in the agent's own sidebar entry, by number. cmux looks it up with your `gh`, in the agent's own folder (or `repo`, a git repo inside it), so only that repo's PRs work |
 | `cmux_flash` | signal | Flashes the agent's own tab, or a pane it opened |
 | `cmux_usage` | signal | CPU and memory of the agent's own workspace, per pane, without process lists |
 | `cmux_tab_rename` | signal | Renames the agent's own tab, or the tab of a pane it opened |
@@ -75,8 +75,8 @@ trust = screens, urls
 | `cmux_rename`, `cmux_color`, `cmux_describe`, `cmux_pin`, `cmux_move` | arrange | Labels and arranges workspaces; `cmux_move` puts one at a place in the sidebar (not pinned ones: they stay at the top) |
 | `cmux_window_list`, `cmux_window_new` | arrange | Lists cmux windows, opens a new one; `cmux_list` takes a window, `cmux_move` moves a workspace to one |
 | `cmux_close` | arrange | Closes a workspace. **Off** unless your settings also say `allow = close`; never the agent's own |
-| `cmux_show` | show | Shows you a markdown file, or a git diff (unstaged, staged or against a branch), from the agent's own folder in a viewer next to its pane. Never a file outside that folder, never a URL; the agent doesn't get the content back |
-| `cmux_comments` | show | The review comments you left in cmux's diff viewer for the agent's own repo |
+| `cmux_show` | show | Shows you a markdown file, or a git diff (unstaged, staged or against a branch), from the agent's own folder in a viewer next to its pane; for a folder of several repos, `repo` picks one inside it. Never a file outside that folder, never a URL; the agent doesn't get the content back |
+| `cmux_comments` | show | The review comments you left in cmux's diff viewer for the agent's own repo (or `repo` inside its folder) |
 | `cmux_pane_open`, `cmux_pane_list` | team | Opens a pane that runs a command you named in `[commands]`: the first right of the agent's own, more stacked in that column (up to 4), then a second column of up to 4. The agent's pane keeps its full height and `lead_width` percent of the width; with two columns, it and each column get a third; lists the panes it opened and the command names |
 | `cmux_pane_send`, `cmux_pane_key`, `cmux_pane_read`, `cmux_pane_close` | team | Types a line, presses a key (Enter, Escape, Tab, Up, Down, Ctrl-C), reads the screen, closes — only in panes this session opened |
 | `cmux_pane_swap` | team | Swaps the places of two panes this session opened |

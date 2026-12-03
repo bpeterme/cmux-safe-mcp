@@ -611,6 +611,34 @@ def tool_pin(cfg, args):
     return {"workspace": w, "pinned": args["pinned"]}
 
 
+def in_git_repo(path):
+    try:
+        p = subprocess.run(["git", "-C", path, "rev-parse", "--is-inside-work-tree"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0 and p.stdout.strip() == b"true"
+
+
+def repo_folder(cfg, args):
+    """(own workspace ref, git repo folder): the session's own folder, or with
+    repo a git repo inside it (a session may work in a folder of several repos)."""
+    own, folder = own_folder(cfg)
+    rel = args.get("repo")
+    if rel is None:
+        if not in_git_repo(folder):
+            raise Refused(f"this session's folder {tilde(folder)} is not a git repo: give repo, the folder of a "
+                          "git repo inside it (e.g. repo = my-app)")
+        return own, folder
+    if not isinstance(rel, str) or not rel or len(rel) > 300 or any(ord(c) < 32 for c in rel) or os.path.isabs(rel):
+        raise Refused("repo must be a folder inside this session's folder, e.g. my-app")
+    path = os.path.realpath(os.path.join(folder, rel))
+    if not path.startswith(folder + os.sep) or not os.path.isdir(path) or not in_git_repo(path):
+        raise Refused(f"repo must be a git repo inside this session's folder {tilde(folder)} "
+                      "(links out of it count as outside)")
+    return own, path
+
+
 def own_or_refuse(cfg):
     own = own_workspace(every_workspace(cfg))
     if not own:
@@ -710,7 +738,7 @@ def tool_pr(cfg, args):
         return {"workspace": own, "pr": None}
     if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 10**9:
         raise Refused("number must be the pull request's number, or null to clear")
-    own, folder = own_folder(cfg)
+    own, folder = repo_folder(cfg, args)
     cmux(cfg, ["pr", str(number), "--workspace", own], cwd=folder)
     return {"workspace": own, "pr": number}
 
@@ -744,7 +772,9 @@ def tool_show(cfg, args):
     path, source = args.get("file"), args.get("diff")
     if (path is None) == (source is None):
         raise Refused("give either file (a markdown file in this session's folder) or diff (unstaged, staged or branch)")
-    own, folder = own_folder(cfg)
+    if path is not None and args.get("repo") is not None:
+        raise Refused("repo is for diff; give file as a path from this session's folder, e.g. my-app/README.md")
+    own, folder = own_folder(cfg) if path is not None else repo_folder(cfg, args)
     try:
         near = ["--surface", own_surface()]
     except Refused:
@@ -775,7 +805,7 @@ def tool_comments(cfg, args):
     every = args.get("all", False)
     if not isinstance(every, bool):
         raise Refused("all must be true or false")
-    own, folder = own_folder(cfg)
+    own, folder = repo_folder(cfg, args)
     return {"comments": cmux(cfg, ["comments", "list", "--repo", folder, *(["--all"] if every else [])])}
 
 
@@ -1250,7 +1280,8 @@ TOOLS = [
          "item": {"type": "integer", "description": "check, uncheck, start, rm: the item's number from list"}},
      ["action"]),
     ("cmux_pr", tool_pr, "Links a pull request of this session's repo in its sidebar entry, by number; null "
-     "clears it.", {"number": {"type": ["integer", "null"]}}, ["number"]),
+     "clears it.", {"number": {"type": ["integer", "null"]}, "repo": {"type": "string", "description": "a git repo inside this session's folder, e.g. my-app "
+                  "(default: the folder itself)"}}, ["number"]),
     ("cmux_flash", tool_flash, "Flashes this session's own tab, or a pane it opened, so the user looks there.",
      {"pane": {"type": "string", "description": "a ref like surface:12 from cmux_pane_open (default: own tab)"}}, []),
     ("cmux_usage", tool_usage, "CPU and memory use of this session's workspace, per pane.", {}, []),
@@ -1263,10 +1294,12 @@ TOOLS = [
          "file": {"type": "string", "description": "a markdown file, relative to this session's folder"},
          "diff": {"type": "string", "enum": list(DIFF_SOURCES)},
          "base": {"type": "string", "description": "diff = branch: compare with this branch (default: cmux picks)"},
-         "title": {"type": "string"}}, []),
+         "title": {"type": "string"}, "repo": {"type": "string", "description": "a git repo inside this session's folder, e.g. my-app "
+                  "(default: the folder itself)"}}, []),
     ("cmux_comments", tool_comments, "The review comments the user left in cmux's diff viewer for this "
      "session's repo: file, lines and message. Pending ones unless all is true.",
-     {"all": {"type": "boolean"}}, []),
+     {"all": {"type": "boolean"}, "repo": {"type": "string", "description": "a git repo inside this session's folder, e.g. my-app "
+                  "(default: the folder itself)"}}, []),
     ("cmux_close", tool_close, "Closes a workspace and ends whatever runs in it. Ask the user first.", WS, ["workspace"]),
     ("cmux_pane_open", tool_pane_open, "Opens a pane right of this session's that runs one of the user's named "
      "commands (e.g. another agent); more panes stack in that column. The pane closes when the command ends.", {

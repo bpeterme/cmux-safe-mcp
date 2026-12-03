@@ -22,13 +22,13 @@ below. The tests pin them with a fake cmux (`PaneTests` in
 | `cmux_pane_focus` | `list-panes --workspace <ws> --json` to find the pane `pane:N` that holds `<p>`, then `focus-pane --workspace <ws> --pane <pane:N>` |
 | `cmux_pane_resize` | the same lookup; `wider`/`taller`: `resize-pane --workspace <ws> --pane <pane:N> -L` (or `-U`) when it has a left (top) border, else `-R` (`-D`); `narrower`/`shorter`: the same border, but the pane across it grows toward it (`-R`/`-D` on the pane left of or above it, `-L`/`-U` on the one right of or below it); `--amount <1-2000>`; then `list-panes` again for the new size |
 | `cmux_todo` | `todo add --origin agent --workspace <ws> -- <text>`; `todo start\|check\|uncheck\|rm --workspace <ws> <n>`; `todo list --workspace <ws>` |
-| `cmux_pr` | `pr <n> --workspace <ws>`, run in the workspace's folder (cmux calls `gh` there); `pr clear --workspace <ws>` |
+| `cmux_pr` | `pr <n> --workspace <ws>`, run in the workspace's folder or the `repo` in it (cmux calls `gh` there); `pr clear --workspace <ws>` |
 | `cmux_flash` | `trigger-flash --workspace <ws> --surface <own or p>` |
 | `cmux_usage` | `top --workspace <ws>` (no `--processes`) |
 | `cmux_tab_rename` | `rename-tab --workspace <ws> --surface <own or p> <title>` |
 | `cmux_show` (file) | `markdown open <absolute path in the own folder> --workspace <ws> --surface <own> --direction right` |
-| `cmux_show` (diff) | `diff --source unstaged\|staged\|branch --cwd <own folder> --workspace <ws> --surface <own> --no-focus [--base <ref>] [--title <t>]` |
-| `cmux_comments` | `comments list --repo <own folder> [--all]` |
+| `cmux_show` (diff) | `diff --source unstaged\|staged\|branch --cwd <own folder or repo in it> --workspace <ws> --surface <own> --no-focus [--base <ref>] [--title <t>]` |
+| `cmux_comments` | `comments list --repo <own folder or repo in it> [--all]` |
 | `cmux_window_list`, `cmux_window_new` | `list-windows --json`; `new-window` (prints `OK <window id>`) |
 | `cmux_move` (window) | `move-workspace-to-window --workspace <ws> --window <id>` |
 | `cmux_pane_swap` | `list-panes` lookup for both, then `swap-pane --workspace <ws> --pane <pane:N> --target-pane <pane:M> --focus false` |
@@ -120,8 +120,8 @@ the pane tool that uses that call needs a fix.
 
 Set `level = trust` and `trust = screens, messages, urls, history, activity` in
 the settings, keep your `[commands]`, run `cmux-safe-mcp check` (it names all
-five in one ⚠ line), then start a new agent session in a cmux workspace whose folder is a
-git repo with a markdown file and an open PR. Ask the agent to call each tool
+five in one ⚠ line), then start a new agent session in a cmux workspace. When its folder holds several
+repos, give `repo` (e.g. `cmux-safe-mcp`) to `cmux_pr`, `cmux_show` diff and `cmux_comments`. Ask the agent to call each tool
 and compare:
 
 | Call | Expected |
