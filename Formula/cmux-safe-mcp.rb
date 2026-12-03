@@ -11,18 +11,18 @@ class CmuxSafeMcp < Formula
     version_str = build.head? ? "HEAD-#{`git rev-parse --short HEAD`.chomp}" : version.to_s
     inreplace "cmux-safe-mcp", 'VERSION = "dev"', "VERSION = \"#{version_str}\""
     bin.install "cmux-safe-mcp"
+    bin.install_symlink "cmux-safe-mcp" => "csafe"  # the short name for setup, check and help
     (share/"cmux-safe-mcp").install "config.example"
   end
 
   def caveats
     <<~EOS
-      Create your settings from the example, then list the repos agents may open:
-        mkdir -p ~/.config/cmux-safe-mcp
-        cp #{share}/cmux-safe-mcp/config.example ~/.config/cmux-safe-mcp/config
+      Set it up: the repos agents may open, and what they may do in cmux:
+        csafe setup
 
       In cmux's settings, choose password mode and set a password, so that
       cmux-safe-mcp can reach cmux from outside its terminals. Then check:
-        cmux-safe-mcp check
+        csafe check
 
       Add it to your MCP client, e.g. in an "mcpServers" entry:
         "cmux": { "command": "cmux-safe-mcp" }

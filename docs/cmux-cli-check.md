@@ -1,6 +1,6 @@
 # cmux CLI check for the pane tools
 
-The pane tools (`allow = panes`) call the cmux CLI with the exact arguments
+The pane tools (`allow = helpers`) call the cmux CLI with the exact arguments
 below. The tests pin them with a fake cmux (`PaneTests` in
 `tests/test_cmux_safe_mcp.py`); this page checks them against a real cmux.
 
@@ -21,6 +21,24 @@ below. The tests pin them with a fake cmux (`PaneTests` in
 | `cmux_pane_close` | `close-surface --workspace <ws> --surface <p> --force` |
 | `cmux_pane_focus` | `list-panes --workspace <ws> --json` to find the pane `pane:N` that holds `<p>`, then `focus-pane --workspace <ws> --pane <pane:N>` |
 | `cmux_pane_resize` | the same lookup; `wider`/`taller`: `resize-pane --workspace <ws> --pane <pane:N> -L` (or `-U`) when it has a left (top) border, else `-R` (`-D`); `narrower`/`shorter`: the same border, but the pane across it grows toward it (`-R`/`-D` on the pane left of or above it, `-L`/`-U` on the one right of or below it); `--amount <1-2000>`; then `list-panes` again for the new size |
+| `cmux_todo` | `todo add --origin agent --workspace <ws> -- <text>`; `todo start\|check\|uncheck\|rm --workspace <ws> <n>`; `todo list --workspace <ws>` |
+| `cmux_pr` | `pr <n> --workspace <ws>`, run in the workspace's folder or the `repo` in it (cmux calls `gh` there); `pr clear --workspace <ws>` |
+| `cmux_flash` | `trigger-flash --workspace <ws> --surface <own or p>` |
+| `cmux_usage` | `top --workspace <ws>` (no `--processes`) |
+| `cmux_tab_rename` | `rename-tab --workspace <ws> --surface <own or p> <title>` |
+| `cmux_show` (file) | `markdown open <absolute path in the own folder> --workspace <ws> --surface <own> --direction right` |
+| `cmux_show` (diff) | `diff --source unstaged\|staged\|branch --cwd <own folder or repo in it> --workspace <ws> --surface <own> --no-focus [--base <ref>] [--title <t>]` |
+| `cmux_comments` | `comments list --repo <own folder or repo in it> [--all]` |
+| `cmux_window_list`, `cmux_window_new` | `list-windows --json`; `new-window` (prints `OK <window id>`) |
+| `cmux_move` (window) | `move-workspace-to-window --workspace <ws> --window <id>` |
+| `cmux_pane_swap` | `list-panes` lookup for both, then `swap-pane --workspace <ws> --pane <pane:N> --target-pane <pane:M> --focus false` |
+| `cmux_screen_read` | `list-panes --workspace <ws> --json` (without surface), then `read-screen --workspace <ws> --surface <s> --lines <1-200>` per terminal |
+| `cmux_screenshot` | `shot --format png --max-width 1600 --out <temp file>`; the server reads and deletes the file |
+| `cmux_agent_message` | `agent message <ws> --from <own workspace title> -- <text>` |
+| `cmux_agent_inbox` | `agent inbox --surface <own> [--mark-read]` |
+| `cmux_browser_open` | `browser open <http(s) url> --workspace <ws> --focus false` (no `--surface`: cmux browser loads the URL into that surface, and a terminal is no browser) |
+| `cmux_history` | `vault sessions --limit <n>`; `vault search <query> --limit <n>` |
+| `cmux_activity` | `top --all --processes`; `list-notifications`; `events --limit 100 --timeout 2 --no-ack --no-heartbeat` |
 | `cmux_move` | `list-workspaces --json` (pinned ones are refused), then `reorder-workspace --workspace <ws> --index <0-999>` |
 | (every pane tool) | `read-screen --workspace <ws> --surface <p> --lines 1` to see if a pane still exists |
 
@@ -97,3 +115,43 @@ cmux read-screen --workspace "$WS" --surface "$P" --lines 1                     
 
 If a line does not do what its comment says, note the line and cmux's output:
 the pane tool that uses that call needs a fix.
+
+## Checklist for the permissions (dev-branch test)
+
+Run `csafe setup` in a Mac terminal and tick all nine boxes (helpers
+asks for a command: `cbox`). Enter saves and runs check: five risky ones in one
+⚠ line. Then start a new agent session in a cmux workspace. When its folder
+holds several repos, give `repo` (e.g. `cmux-safe-mcp`) to `cmux_pr`,
+`cmux_show` diff and `cmux_comments`. Ask the agent to call each tool and
+compare:
+
+| Call | Expected |
+|------|----------|
+| `cmux_tab_rename` title `permissions test` | this session's tab reads `permissions test` |
+| `cmux_todo` add `step one`, list, start 1, check 1, rm 1 | the item shows up in the sidebar checklist, goes in progress, done, gone |
+| `cmux_pr` number = the open PR, then null | the sidebar shows the PR, then it's gone |
+| `cmux_flash` | this session's tab flashes |
+| `cmux_usage` | CPU/memory lines for **this workspace only**, no process rows |
+| `cmux_window_list`, `cmux_window_new`, `cmux_move` workspace + window | a new window opens; the workspace moves there |
+| `cmux_list` window = the new window's id | only that window's workspaces |
+| `cmux_show` file = a markdown file | a viewer opens right of this session's pane |
+| `cmux_show` diff = unstaged, then branch with base `main` | a diff viewer opens each time |
+| `cmux_comments` (leave a comment in the diff viewer first) | the comment with file and lines |
+| `cmux_pane_open` twice, `cmux_pane_swap` | the two panes trade places |
+| `cmux_screen_read` workspace = another workspace | the last lines of each terminal there |
+| `cmux_screenshot` | the agent sees a picture of the front cmux window; no file left in `$TMPDIR` |
+| `cmux_agent_message` to a workspace running an agent | the message arrives there |
+| `cmux_agent_inbox` | messages sent to this session |
+| `cmux_browser_open` url `https://example.com` | a new browser pane in this workspace, not focused |
+| `cmux_history`, then query = a word from an old session | session list; matches |
+| `cmux_activity` processes, notifications, events | each returns within a few seconds; events: the events of those 2 seconds, or "no events in the last 2 seconds" |
+| `cmux_window_new`, then any own-workspace tool (e.g. `cmux_log`) | still works while the new window is in front |
+
+Then untick everything in `csafe setup`: a new session has only the
+nine always-on tools (`cmux_notify`, `cmux_status`, `cmux_progress`,
+`cmux_log`, `cmux_tab_rename`, `cmux_todo`, `cmux_pr`, `cmux_flash`,
+`cmux_usage`).
+
+With the settings file linked into a dotfiles repo, `ls -l` still shows the
+link after setup saves, and `git diff` in the dotfiles repo shows only the
+changed lines.
