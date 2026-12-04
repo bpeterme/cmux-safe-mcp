@@ -1876,15 +1876,19 @@ def setup_cmd(ask=input, say=print, clear=lambda: None):
     return check(say=say)
 
 
-HELP = """csafe (cmux-safe-mcp) - only the safe parts of cmux, as an MCP server
+HELP = """csafe — cmux-safe-mcp: only the safe parts of cmux, as an MCP server
 
-Usage:
-  csafe setup                         Set up what the agent may do, and where
-  csafe check [-v]                    Test the settings and the connection to cmux (-v: details)
-  csafe version                       Show version
-  csafe help                          This help
+Setup and checks
+  csafe setup                  choose what the agent may do, and where
+  csafe check                  test the settings and the connection to cmux
+  csafe check -v               the same, with details
+  csafe version                show the version
 
-Settings: {path} (all options: docs/install.md)
+As an MCP server
+  cmux-safe-mcp                what MCP clients start (Claude Code, cbox, …)
+
+Settings: {path}
+Docs: https://github.com/bpeterme/cmux-safe-mcp/blob/main/docs/install.md
 """
 
 
@@ -1899,9 +1903,12 @@ def main(argv):
     if argv[1:] in (["--version"], ["version"]):
         print(f"cmux-safe-mcp {VERSION}")
         return 0
-    if argv[1:] or sys.stdin.isatty():
+    if argv[1:] in (["--help"], ["-h"], ["help"]) or (not argv[1:] and sys.stdin.isatty()):
         print(HELP.format(path=tilde(config_path())))
-        return 0 if argv[1:] in (["--help"], ["-h"], ["help"], []) else 2
+        return 0
+    if argv[1:]:
+        print(f"✖ Unknown command: {' '.join(argv[1:])}  (see csafe help)", file=sys.stderr)
+        return 2
     serve()
     return 0
 

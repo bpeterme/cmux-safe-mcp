@@ -1418,6 +1418,18 @@ class VersionTests(Base):
         self.assertIn('bin.install_symlink "cmux-safe-mcp" => "csafe"', formula)
         self.assertIn("csafe setup", formula)
 
+    def test_help_in_sections_and_unknown_command_in_one_line(self):
+        for arg in ("help", "-h", "--help"):
+            p = subprocess.run([sys.executable, SCRIPT, arg], capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 0)
+            self.assertTrue(p.stdout.startswith("csafe — "))
+            for part in ("Setup and checks", "csafe check -v", "As an MCP server", "Settings: ", "Docs: https://"):
+                self.assertIn(part, p.stdout)
+        p = subprocess.run([sys.executable, SCRIPT, "chek"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(p.stdout, "")
+        self.assertEqual(p.stderr, "✖ Unknown command: chek  (see csafe help)\n")
+
     def test_unreleased_source_says_dev(self):
         self.assertEqual(self.version_of(SCRIPT), "cmux-safe-mcp dev")
         self.assertEqual(self.server_version_of(SCRIPT), "dev")
