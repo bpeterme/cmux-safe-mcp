@@ -101,6 +101,12 @@ clicks, cookies), or ssh.
 **Not passed on:** cmux's workspace list also holds the latest messages of
 agents in each workspace. `cmux_list` leaves them out.
 
+**Cleared when the agent goes:** when the agent's session ends (exit, crash,
+killed, container stopped), the server clears what that session showed in its
+sidebar entry: its statuses (only while they still show its text), its progress
+bar, and the checklist items it added. Your own items and the log stay. If cmux
+wasn't running at that moment, the next session that starts clears them.
+
 ## Install
 
 Needs macOS with cmux, `python3` and `git` (both come with the Command Line

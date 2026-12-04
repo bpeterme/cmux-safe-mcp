@@ -68,6 +68,12 @@ FAKE_CMUX = textwrap.dedent("""\
         print("OK BBBBBBBB-0000-4000-8000-000000000002")
     elif sys.argv[1] == "list-workspaces":
         print(open(os.path.join(here, "list.json")).read())
+    elif sys.argv[1] == "list-status":
+        status = os.path.join(here, "status.txt")
+        print(open(status).read() if os.path.exists(status) else "No status entries")
+    elif sys.argv[1:3] == ["todo", "list"] and "--json" in sys.argv:
+        todo = os.path.join(here, "todo.json")
+        print(open(todo).read() if os.path.exists(todo) else '{"items": []}')
     elif sys.argv[1] == "list-panes":
         layout = os.path.join(here, "panes-layout.json")
         print(open(layout).read() if os.path.exists(layout) else "Error: no layout")
@@ -1122,6 +1128,115 @@ class ConfigTests(Base):
         with self.assertRaises(m.Refused) as cm:
             m.load_config()
         self.assertIn("no settings file", str(cm.exception))
+
+
+AGENT_ITEM = "aaaaaaaa-0000-4000-8000-000000000001"
+USER_ITEM = "aaaaaaaa-0000-4000-8000-000000000002"
+
+
+class SidebarCleanupTests(Base):
+    """What a session showed in the sidebar goes when its client goes."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+
+    def write(self, name, text):
+        with open(os.path.join(self.t, name), "w") as f:
+            f.write(text)
+
+    def show(self, status="agent=tests running"):
+        """The tools a session uses, and what cmux then shows."""
+        self.call("cmux_status", {"value": "tests running"})
+        self.call("cmux_progress", {"value": 0.5})
+        self.call("cmux_todo", {"action": "add", "text": "run tests"})
+        self.write("status.txt", status + "\nbuild=compiling\n")
+        self.write("todo.json", json.dumps({"items": [
+            {"id": AGENT_ITEM, "text": "run tests", "origin": "agent"},
+            {"id": USER_ITEM, "text": "run tests", "origin": "user"}]}))
+
+    def record(self, pid=None):
+        return os.path.join(self.t, "state", "cmux-safe-mcp", "sidebar", f"{pid or os.getpid()}.json")
+
+    def cleared(self):
+        return [c["argv"] for c in self.calls()
+                if c["argv"][0] in ("clear-status", "clear-progress") or c["argv"][:2] == ["todo", "rm"]]
+
+    def test_end_clears_status_progress_and_own_items_only(self):
+        self.show()
+        m.end_sidebar(m.load_config())
+        self.assertEqual(self.cleared(), [["clear-status", "agent", "--workspace", OWN_ID],
+                                          ["clear-progress", "--workspace", OWN_ID],
+                                          ["todo", "rm", "--workspace", OWN_ID, AGENT_ITEM]])
+        self.assertFalse(os.path.exists(self.record()))
+
+    def test_a_status_someone_changed_since_stays(self):
+        self.show(status="agent=another session's text")
+        m.end_sidebar(m.load_config())
+        self.assertNotIn("clear-status", [a[0] for a in self.cleared()])
+
+    def test_what_the_session_cleared_itself_is_not_cleared_again(self):
+        self.show()
+        self.call("cmux_status", {"value": None})
+        self.call("cmux_progress", {"value": None})
+        self.call("cmux_todo", {"action": "rm", "item": 1})
+        before = len(self.cleared())
+        m.end_sidebar(m.load_config())
+        self.assertEqual(self.cleared()[before:], [["todo", "rm", "--workspace", OWN_ID, AGENT_ITEM]])
+
+    def test_record_stays_when_cmux_refuses_and_the_next_server_sweeps_it(self):
+        self.show()
+        self.write("cmux.fail", "")
+        m.end_sidebar(m.load_config())
+        self.assertTrue(os.path.exists(self.record()))
+        os.remove(os.path.join(self.t, "cmux.fail"))
+        dead = 2 ** 22 + 12345  # above macOS and Linux pid limits
+        os.rename(self.record(), self.record(dead))
+        live = os.getppid()
+        with open(self.record(live), "w") as f:
+            json.dump({"workspace": "workspace:2", "status": {"x": "y"}, "progress": True, "todo": []}, f)
+        m.sweep_sidebar(m.load_config())
+        self.assertFalse(os.path.exists(self.record(dead)))
+        self.assertTrue(os.path.exists(self.record(live)))
+        self.assertIn(["clear-progress", "--workspace", OWN_ID], self.cleared())
+        self.assertNotIn(["clear-progress", "--workspace", "workspace:2"], self.cleared())
+
+    def test_a_bad_record_runs_nothing(self):
+        path = self.record(2 ** 22 + 1)
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            json.dump({"workspace": "--socket", "status": {"-x": "y"}, "progress": True, "todo": ["a"]}, f)
+        m.sweep_sidebar(m.load_config())
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(os.path.exists(path))
+
+    def server(self):
+        return subprocess.Popen([sys.executable, SCRIPT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                text=True, env=os.environ)
+
+    def ask_status(self, p):
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "cmux_status", "arguments": {"value": "tests running"}}}) + "\n")
+        p.stdin.flush()
+        self.assertFalse(json.loads(p.stdout.readline())["result"]["isError"])
+        self.write("status.txt", "agent=tests running\n")
+
+    def test_server_clears_when_the_client_disconnects(self):
+        p = self.server()
+        self.ask_status(p)
+        p.stdin.close()
+        self.assertEqual(p.wait(timeout=30), 0)
+        p.stdout.close()
+        self.assertEqual(self.cleared(), [["clear-status", "agent", "--workspace", OWN_ID]])
+
+    def test_server_clears_when_it_is_terminated(self):
+        p = self.server()
+        self.ask_status(p)
+        p.terminate()
+        p.wait(timeout=30)
+        p.stdin.close()
+        p.stdout.close()
+        self.assertEqual(self.cleared(), [["clear-status", "agent", "--workspace", OWN_ID]])
 
 
 class ProtocolTests(Base):
