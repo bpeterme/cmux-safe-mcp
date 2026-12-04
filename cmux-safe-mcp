@@ -1884,7 +1884,7 @@ Usage:
   csafe version                       Show version
   csafe help                          This help
 
-Settings: {path} (all options: README)
+Settings: {path} (all options: docs/install.md)
 """
 
 
