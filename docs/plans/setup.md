@@ -51,7 +51,7 @@ One line: `allow = organize, show, helpers`. The names:
 
 | Name | Box | Tools |
 |---|---|---|
-| (always) | | notify, status, progress, log, tab_rename, todo, pr, flash, usage |
+| (always) | | notify, status, progress, log, tab_rename, todo, pr, flash, usage, help |
 | `organize` | 1 | list, open, select, move, rename, color, describe, pin, window_list, window_new |
 | `show` | 2 | show, comments |
 | `helpers` | 3 | pane_open, pane_list, pane_send, pane_key, pane_read, pane_focus, pane_resize, pane_swap, pane_close |

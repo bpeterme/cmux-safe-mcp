@@ -438,6 +438,15 @@ class OwnWorkspaceTests(Base):
             ["top", "--workspace", "workspace:1"]])
         self.assertIn("not a pane this session opened", self.refused("cmux_flash", {"pane": "surface:3"}))
 
+    def test_help_runs_only_cmux_help(self):
+        self.write_config(settings="allow =")
+        out = self.call("cmux_help")
+        self.assertIn("cannot run these commands", out["note"])
+        self.call("cmux_help", {"topic": "agents"})
+        self.assertEqual([c["argv"] for c in self.calls()], [["--help"], ["help", "agents"]])
+        for bad in ["send", "--help", "agents --x", 1]:
+            self.assertIn("topic must be one of", self.refused("cmux_help", {"topic": bad}))
+
     def test_close_is_opt_in_and_never_the_own_workspace(self):
         self.assertIn("unknown tool", self.refused("cmux_close", {"workspace": "workspace:2"}))
         self.write_config(settings="allow = organize, close")

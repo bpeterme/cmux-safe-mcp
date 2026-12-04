@@ -15,7 +15,8 @@ without cbox, and nothing in it may depend on cbox.
    `csafe setup`; see `PERMISSIONS` and `docs/plans/setup.md`; OK'd by
    the user 2026-12-04, replacing the five levels). Every tool has an entry in
    `TOOL_PERMISSIONS`: `None` (always on: only the session's own sidebar entry
-   and own tab) or the one permission it needs. Each permission stands alone:
+   and own tab, plus `cmux_help`, cmux's static help text, OK'd 2026-12-04) or
+   the one permission it needs. Each permission stands alone:
    - `organize` (default): reads workspace metadata (title, folder, color),
      never content; labels and arranges any workspace.
    - `show`: shows the *user* content from the session's own folder; the agent
