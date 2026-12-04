@@ -732,6 +732,26 @@ def tool_usage(cfg, args):
     return {"workspace": own, "usage": cmux(cfg, ["top", "--workspace", own])}
 
 
+# cmux help <topic> prints one task group; cmux --help the whole CLI. Both
+# only print: cmux answers them before it connects (checked in the cmux source,
+# CLI/cmux.swift and CLI/CMUXCLI+TaskHelp.swift, 2026-12-04). Never
+# cmux <command> --help: for some commands cmux passes --help on to the
+# program it starts.
+HELP_TOPICS = ("start", "agents", "navigate", "inspect", "customize", "automation", "browser", "remote",
+               "diagnostics")
+HELP_NOTE = ("This is cmux's own CLI help, for reference. This session cannot run these commands: it can "
+             "use only the cmux_* tools it has, and the user decides which (csafe setup).")
+
+
+def tool_help(cfg, args):
+    """cmux's own help text, all of it or one topic: so the agent knows what
+    cmux can do when it talks with the user, not what it may run."""
+    topic = args.get("topic")
+    if topic is not None and topic not in HELP_TOPICS:
+        raise Refused(f"topic must be one of: {', '.join(HELP_TOPICS)}")
+    return {"help": cmux(cfg, ["help", topic] if topic else ["--help"]), "note": HELP_NOTE}
+
+
 DIFF_SOURCES = ("unstaged", "staged", "branch")
 GIT_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./^~@{}-]{0,199}$")
 MARKDOWN_EXTS = (".md", ".markdown")
@@ -1257,6 +1277,9 @@ TOOLS = [
     ("cmux_flash", tool_flash, "Flashes this session's own tab, or a pane it opened, so the user looks there.",
      {"pane": {"type": "string", "description": "a ref like surface:12 from cmux_pane_open (default: own tab)"}}, []),
     ("cmux_usage", tool_usage, "CPU and memory use of this session's workspace, per pane.", {}, []),
+    ("cmux_help", tool_help, "cmux's own CLI help: everything cmux can do, or one topic. For reference when "
+     "talking with the user about cmux; this session can only use its cmux_* tools.",
+     {"topic": {"type": "string", "enum": list(HELP_TOPICS), "description": "default: the whole CLI"}}, []),
     ("cmux_tab_rename", tool_tab_rename, "Renames this session's own tab, or the tab of a pane this session "
      "opened (pane).", {"title": {"type": "string"},
                         "pane": {"type": "string", "description": "a ref like surface:12 from cmux_pane_open "
@@ -1318,7 +1341,7 @@ TOOLS = [
 # checks that every tool is listed.
 TOOL_PERMISSIONS = {
     **dict.fromkeys(("cmux_notify", "cmux_status", "cmux_progress", "cmux_log", "cmux_tab_rename",
-                     "cmux_todo", "cmux_pr", "cmux_flash", "cmux_usage"), None),
+                     "cmux_todo", "cmux_pr", "cmux_flash", "cmux_usage", "cmux_help"), None),
     **dict.fromkeys(("cmux_list", "cmux_open", "cmux_select", "cmux_move", "cmux_rename", "cmux_color",
                      "cmux_describe", "cmux_pin", "cmux_window_list", "cmux_window_new"), "organize"),
     **dict.fromkeys(("cmux_show", "cmux_comments"), "show"),

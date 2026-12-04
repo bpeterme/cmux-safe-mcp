@@ -25,6 +25,7 @@ below. The tests pin them with a fake cmux (`PaneTests` in
 | `cmux_pr` | `pr <n> --workspace <ws>`, run in the workspace's folder or the `repo` in it (cmux calls `gh` there); `pr clear --workspace <ws>` |
 | `cmux_flash` | `trigger-flash --workspace <ws> --surface <own or p>` |
 | `cmux_usage` | `top --workspace <ws>` (no `--processes`) |
+| `cmux_help` | `--help`; `help <topic>` (topic from a fixed list). Both only print, before cmux connects; never `<command> --help`, which some commands pass on to the program they start |
 | `cmux_tab_rename` | `rename-tab --workspace <ws> --surface <own or p> <title>` |
 | `cmux_show` (file) | `markdown open <absolute path in the own folder> --workspace <ws> --surface <own> --direction right` |
 | `cmux_show` (diff) | `diff --source unstaged\|staged\|branch --cwd <own folder or repo in it> --workspace <ws> --surface <own> --no-focus [--base <ref>] [--title <t>]` |

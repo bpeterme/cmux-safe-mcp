@@ -71,6 +71,7 @@ In the settings file the boxes are one line, e.g.
 | `cmux_pr` | always | Links a pull request in the agent's own sidebar entry, by number. cmux looks it up with your `gh`, in the agent's own folder (or `repo`, a git repo inside it), so only that repo's PRs work |
 | `cmux_flash` | always | Flashes the agent's own tab, or a pane it opened |
 | `cmux_usage` | always | CPU and memory of the agent's own workspace, per pane, without process lists |
+| `cmux_help` | always | cmux's own CLI help (`cmux --help`, or `cmux help <topic>`), so the agent knows what cmux can do when you talk about it. Only the help text: it runs none of those commands |
 | `cmux_tab_rename` | always | Renames the agent's own tab, or the tab of a pane it opened |
 | `cmux_list` | organize | All workspaces: ref, title, color, description, folder, pinned, selected; `this_session` marks the agent's own |
 | `cmux_open` | organize | Opens a repo in a new workspace named after it, colored, in `~/Workspace/<name>`. Clones it first when missing |
