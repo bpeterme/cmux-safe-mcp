@@ -16,7 +16,7 @@ Mac), and useful for any MCP client. Settings: ~/.config/cmux-safe-mcp/config.
   csafe setup    what the agent may do, and where, in a menu
   csafe check    tests the settings and the connection to cmux (-v: the details)
 """
-import base64, configparser, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+import base64, configparser, fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, threading
 from fnmatch import fnmatchcase
 
 VERSION = "dev"  # set by the Homebrew formula: the release date (YYYY.MM.DD.N) or HEAD-<sha>
@@ -37,6 +37,7 @@ WORKSPACE_RE = re.compile(r"^(workspace:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[
                           r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
 WINDOW_RE = re.compile(r"^(window:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                        r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
+UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 STATUS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
 SURFACE_RE = re.compile(r"^(surface:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                         r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
@@ -648,6 +649,7 @@ def tool_status(cfg, args):
         cmux(cfg, ["clear-status", key, "--workspace", own])
     else:
         cmux(cfg, ["set-status", key, value, "--workspace", own])
+    note_sidebar(own, lambda r: r["status"].pop(key, None) if value is None else r["status"].update({key: value}))
     return {"workspace": own, "key": key, "value": value}
 
 
@@ -657,11 +659,138 @@ def tool_progress(cfg, args):
     own = own_or_refuse(cfg)
     if value is None:
         cmux(cfg, ["clear-progress", "--workspace", own])
+        note_sidebar(own, lambda r: r.update(progress=False))
         return {"workspace": own, "progress": None}
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
         raise Refused("value must be a number from 0 to 1, or null to clear")
     cmux(cfg, ["set-progress", f"{float(value):.3f}", *(["--label", label] if label else []), "--workspace", own])
+    note_sidebar(own, lambda r: r.update(progress=True))
     return {"workspace": own, "progress": value, "label": label}
+
+
+# --- sidebar cleanup ------------------------------------------------------------
+#
+# What this server process put in its session's sidebar entry: statuses,
+# progress, and checklist items it added. When the client goes (stdin ends,
+# SIGTERM, SIGHUP), the server clears them, so no stale status suggests an agent
+# still works there. A record left behind (the server was killed, or cmux was
+# not running) is swept by the next server that starts. The log stays: only
+# the user clears it. A status is cleared only while it still shows what this
+# session set, and only checklist items cmux marks as the agent's are removed.
+
+def sidebar_dir():
+    return os.path.join(os.path.dirname(state_path()), "sidebar")
+
+
+def note_sidebar(own, change):
+    """Applies change to this process's record of what it showed in own."""
+    path = os.path.join(sidebar_dir(), f"{os.getpid()}.json")
+    rec = read_json(path)
+    if not isinstance(rec, dict) or rec.get("workspace") != sidebar_target(own):
+        rec = {"workspace": sidebar_target(own), "status": {}, "progress": False, "todo": []}
+    change(rec)
+    if not (rec["status"] or rec["progress"] or rec["todo"]):
+        with_suppress(os.remove, path)
+        return
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(rec, f, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def sidebar_target(own):
+    """The workspace's id when cmux gave one (it outlives a restart of cmux,
+    refs may not), else its ref."""
+    wid = os.environ.get("CMUX_WORKSPACE_ID", "")
+    return wid if UUID_RE.match(wid) else own
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def with_suppress(fn, *args):
+    try:
+        fn(*args)
+    except OSError:
+        pass
+
+
+def clear_sidebar(cfg, rec):
+    """Clears what a record says a session showed; False when cmux refused any of it."""
+    ws, ok = rec.get("workspace"), True
+    if not isinstance(ws, str) or not WORKSPACE_RE.match(ws):
+        return True
+    status = rec.get("status") if isinstance(rec.get("status"), dict) else {}
+    if status:
+        try:
+            shown = set(cmux(cfg, ["list-status", "--workspace", ws]).splitlines())
+        except Refused:
+            shown, ok = set(), False
+        for key, value in status.items():
+            if isinstance(key, str) and STATUS_KEY_RE.match(key) and f"{key}={value}" in shown:
+                ok = run_ok(cfg, ["clear-status", key, "--workspace", ws]) and ok
+    if rec.get("progress") is True:
+        ok = run_ok(cfg, ["clear-progress", "--workspace", ws]) and ok
+    texts = [t for t in rec.get("todo") or [] if isinstance(t, str)]
+    if texts:
+        try:
+            items = json.loads(cmux(cfg, ["todo", "list", "--workspace", ws, "--json", "--id-format", "both"])).get("items") or []
+        except (Refused, ValueError, AttributeError):
+            items, ok = [], False
+        for it in items:
+            if (isinstance(it, dict) and it.get("origin") == "agent" and it.get("text") in texts
+                    and isinstance(it.get("id"), str) and UUID_RE.match(it["id"])):
+                ok = run_ok(cfg, ["todo", "rm", "--workspace", ws, it["id"]]) and ok
+    return ok
+
+
+def run_ok(cfg, args):
+    try:
+        cmux(cfg, args)
+        return True
+    except Refused:
+        return False
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # it exists, but belongs to someone else
+    return True
+
+
+def sweep_sidebar(cfg):
+    """Clears what servers that ended without cleaning up left in the sidebar."""
+    try:
+        names = os.listdir(sidebar_dir())
+    except OSError:
+        return
+    for name in names:
+        pid = name[:-5] if name.endswith(".json") else ""
+        if not pid.isdigit() or int(pid) == os.getpid() or pid_alive(int(pid)):
+            continue
+        path = os.path.join(sidebar_dir(), name)
+        rec = read_json(path)
+        if isinstance(rec, dict):
+            clear_sidebar(cfg, rec)
+        with_suppress(os.remove, path)  # one try: the workspace may be gone for good
+
+
+def end_sidebar(cfg):
+    """Clears what this server showed; the record stays when cmux refused, for the next sweep."""
+    path = os.path.join(sidebar_dir(), f"{os.getpid()}.json")
+    rec = read_json(path)
+    if isinstance(rec, dict) and cfg and clear_sidebar(cfg, rec):
+        with_suppress(os.remove, path)
 
 
 def tool_log(cfg, args):
@@ -689,6 +818,7 @@ def tool_todo(cfg, args):
         if args.get("item") is not None:
             raise Refused("add takes text, no item")
         cmux(cfg, ["todo", "add", "--origin", "agent", "--workspace", own, "--", text])
+        note_sidebar(own, lambda r: r["todo"].append(text) if text not in r["todo"] else None)
         return {"workspace": own, "added": text}
     item = args.get("item")
     if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 50:
@@ -1404,7 +1534,38 @@ def call(cfg, name, args):
 
 # --- MCP over stdio --------------------------------------------------------------
 
-def serve(inp=sys.stdin, out=sys.stdout):
+def serve(inp=sys.stdin, out=sys.stdout, sweep_wait=False):
+    """Answers MCP requests until the client goes, then clears what this
+    session showed in the sidebar (see sidebar cleanup)."""
+    try:
+        start_cfg = load_config()
+    except Refused:
+        start_cfg = None
+    if start_cfg:
+        sweeper = threading.Thread(target=sweep_sidebar, args=(start_cfg,), daemon=True)
+        sweeper.start()
+        if sweep_wait:
+            sweeper.join()
+
+    def leave(*_):
+        raise SystemExit(0)
+
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, leave)
+    try:
+        answer(inp, out)
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass
+    finally:
+        try:
+            cfg = load_config()
+        except Refused:
+            cfg = start_cfg
+        end_sidebar(cfg)
+
+
+def answer(inp, out):
     def reply(mid, **kw):
         out.write(json.dumps({"jsonrpc": "2.0", "id": mid, **kw}) + "\n")
         out.flush()
@@ -1715,15 +1876,19 @@ def setup_cmd(ask=input, say=print, clear=lambda: None):
     return check(say=say)
 
 
-HELP = """csafe (cmux-safe-mcp) - only the safe parts of cmux, as an MCP server
+HELP = """csafe — cmux-safe-mcp: only the safe parts of cmux, as an MCP server
 
-Usage:
-  csafe setup                         Set up what the agent may do, and where
-  csafe check [-v]                    Test the settings and the connection to cmux (-v: details)
-  csafe version                       Show version
-  csafe help                          This help
+Setup and checks
+  csafe setup                  choose what the agent may do, and where
+  csafe check                  test the settings and the connection to cmux
+  csafe check -v               the same, with details
+  csafe version                show the version
 
-Settings: {path} (all options: README)
+As an MCP server
+  cmux-safe-mcp                what MCP clients start (Claude Code, cbox, …)
+
+Settings: {path}
+Docs: https://github.com/bpeterme/cmux-safe-mcp/blob/main/docs/install.md
 """
 
 
@@ -1738,9 +1903,12 @@ def main(argv):
     if argv[1:] in (["--version"], ["version"]):
         print(f"cmux-safe-mcp {VERSION}")
         return 0
-    if argv[1:] or sys.stdin.isatty():
+    if argv[1:] in (["--help"], ["-h"], ["help"]) or (not argv[1:] and sys.stdin.isatty()):
         print(HELP.format(path=tilde(config_path())))
-        return 0 if argv[1:] in (["--help"], ["-h"], ["help"], []) else 2
+        return 0
+    if argv[1:]:
+        print(f"✖ Unknown command: {' '.join(argv[1:])}  (see csafe help)", file=sys.stderr)
+        return 2
     serve()
     return 0
 

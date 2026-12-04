@@ -66,7 +66,8 @@ without cbox, and nothing in it may depend on cbox.
 - `bash tests/run.sh`: a fake `cmux` and local git repos, so no cmux is needed.
 - While iterating, run single tests:
   `python3 -B -m unittest tests.test_cmux_safe_mcp.OpenTests -v`.
-  Run the full suite once, right before committing. Never commit with failures.
+  Before each commit, run the tests that cover the change. Run the full suite
+  once, right before pushing. Never push with failures.
 - CI: GitHub Actions (macOS with Python 3.9 and 3.x, Ubuntu with 3.x). Inside cbox,
   read CI through `$WARDEN_GITHUB_API` with curl and jq; `gh` stays logged out.
 
@@ -74,8 +75,14 @@ without cbox, and nothing in it may depend on cbox.
 
 - **Session start:** `git fetch origin`, make sure you are on `dev`, pull.
 - **All commits go to `dev`.** Never commit on `main`, whatever the size.
-- **Commit and push are one step:** never leave unpushed commits. After every
-  push, check CI and fix failures before calling the task done.
+- **Commit locally, push once:** at session end, or when the user asks. Never
+  end a session with unpushed commits. After the push, check CI; reproduce a
+  failure locally and push the fix with the next push, never a push just to
+  debug.
+- **Changelog:** with every commit that changes what users see or do, add one
+  plain-language line under `## Unreleased` in `CHANGELOG.md` (no relative
+  links: the top section becomes the release notes). Before merging into
+  `main`, rename that heading to today's date in its own commit on `dev`.
 - **Commit messages:** a type prefix (`feat:`, `fix:`, `test:`, `ci:`, `docs:`),
   one topic per commit.
 - **Identity:** every commit is by `bpeterme` with the noreply email (GitHub

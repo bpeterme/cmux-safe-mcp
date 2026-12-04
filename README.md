@@ -101,109 +101,26 @@ clicks, cookies), or ssh.
 **Not passed on:** cmux's workspace list also holds the latest messages of
 agents in each workspace. `cmux_list` leaves them out.
 
+**Cleared when the agent goes:** when the agent's session ends (exit, crash,
+killed, container stopped), the server clears what that session showed in its
+sidebar entry: its statuses (only while they still show its text), its progress
+bar, and the checklist items it added. Your own items and the log stay. If cmux
+wasn't running at that moment, the next session that starts clears them.
+
 ## Install
 
-Needs macOS with cmux, `python3` and `git` (both come with the Command Line
-Tools). There are no other dependencies; the server is one file.
-
-### Homebrew (recommended)
+macOS with cmux; `python3` and `git` come with the Command Line Tools.
 
 ```sh
 brew tap bpeterme/cmux-safe-mcp
 brew install bpeterme/cmux-safe-mcp/cmux-safe-mcp
-csafe version
+csafe setup        # what the agent may do, and where
+csafe check        # from a terminal that is not cmux
+claude mcp add cmux -- cmux-safe-mcp
 ```
 
-`csafe` is the short name Homebrew adds for `cmux-safe-mcp`: use it for
-`setup`, `check` and `help`. MCP clients start the full name.
-
-### Manual
-
-```sh
-curl -fsSL -o ~/.local/bin/cmux-safe-mcp \
-  https://raw.githubusercontent.com/bpeterme/cmux-safe-mcp/main/cmux-safe-mcp
-chmod +x ~/.local/bin/cmux-safe-mcp
-ln -s cmux-safe-mcp ~/.local/bin/csafe     # the short name
-```
-
-With a manual install, use the full path (`/Users/<you>/.local/bin/cmux-safe-mcp`)
-as the command in the MCP entries below.
-
-**Switching to Homebrew?** Remove the old file or symlink first, so it doesn't
-shadow the Homebrew one: `rm ~/.local/bin/cmux-safe-mcp`. Then set the command
-in your MCP entries to plain `cmux-safe-mcp`.
-
-### 1. Settings
-
-Run `csafe setup`: it asks for everything and creates
-`~/.config/cmux-safe-mcp/config`. Or write it yourself (see
-[`config.example`](config.example)):
-
-```ini
-[settings]
-folder  = ~/Workspace          # where repos go
-command = cbox                 # optional: what each opened workspace runs (cbox, claude, …)
-
-[github]                       # a git host; the first one is tried first
-repos   = my-user/*, my-org/app
-
-[gitlab]
-repos   = my-group/*           # * also covers subgroups
-clone   = git@gitlab.com:{repo}.git
-```
-
-`repos` is the list of what the agent may open.
-
-**Helper agents** (box 3): let the agent open panes beside its own, for
-example one worker agent per task.
-
-```ini
-[settings]
-allow     = organize, helpers
-max_panes = 4                  # panes open at once on this Mac (1-8, default 4)
-lead_width = 60                # the agent's pane keeps this % of the width next to one column (50-90, default 60)
-
-[commands]                     # what a pane may run; the agent picks a name
-worker    = cbox
-```
-
-A pane runs its command with `exec`: it closes when the command ends. Only the
-session that opened a pane can type into it, read it or close it; a session
-restarted in the same terminal gets its panes back. The cmux calls behind the
-pane tools, and a checklist to try them on your Mac: `docs/cmux-cli-check.md`.
-
-**Choose the commands with care:** the agent types into these panes. A command
-like `cbox` gives it another agent in a container. A shell (`zsh`) or a host
-`claude` without permission prompts gives it your Mac. A bare name like `app` is
-enough when a pattern fixes the owner (`my-user/*` → `my-user/app`). When a
-repo is on several hosts, the first host that has it wins. Clones use your own
-git and ssh setup.
-
-Keep this file where your agent cannot write it. For cbox, `~/.config` is not
-visible in containers.
-
-### 2. Let it reach cmux
-
-By default, cmux only accepts processes started in its own terminals. An MCP
-server that runs in the background (cbox's relay, for example) is refused. In
-cmux's settings, choose **password mode** and set a password: the cmux CLI
-then uses the saved password by itself.
-
-Check from a terminal that is *not* cmux (e.g. Terminal.app):
-
-```sh
-csafe check
-```
-
-### 3. Add it to your MCP client
-
-- **Claude Code:** `claude mcp add cmux -- cmux-safe-mcp`
-- **cbox:** in `~/.config/claudebox/mcp.json`:
-  ```json
-  { "mcpServers": { "cmux": { "command": "cmux-safe-mcp" } } }
-  ```
-  cbox starts it on the Mac when the agent connects; the container only gets
-  the tools.
+Manual install, every setting, letting it reach cmux, and cbox:
+[docs/install.md](docs/install.md).
 
 ## Tips: when agents use a tool
 
