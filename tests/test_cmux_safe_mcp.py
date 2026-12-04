@@ -1271,7 +1271,7 @@ class ProtocolTests(Base):
         for arg in ("help", "--help", "-h"):
             p = subprocess.run([sys.executable, SCRIPT, arg], capture_output=True, text=True, timeout=30, env=os.environ)
             self.assertEqual(p.returncode, 0)
-            for want in ("csafe setup ", "csafe check [-v]", "Settings: "):
+            for want in ("csafe setup ", "csafe check -v", "Settings: "):
                 self.assertIn(want, p.stdout)
             self.assertNotIn("[settings]", p.stdout)
         p = subprocess.run([sys.executable, SCRIPT, "bogus"], capture_output=True, text=True, timeout=30, env=os.environ)
