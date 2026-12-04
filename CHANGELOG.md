@@ -1,0 +1,8 @@
+# Changelog
+
+What changed for you in each release. Newest first; releases are named by date.
+
+## Unreleased
+
+- **Sidebar cleanup:** when a session ends, its status, progress bar and checklist items in cmux's sidebar are cleared. Entries left by a server that was killed are cleared by the next one that starts. The log stays.
+- **Docs:** install and setup moved from the README to docs/install.md.
