@@ -81,8 +81,10 @@ without cbox, and nothing in it may depend on cbox.
   debug.
 - **Changelog:** with every commit that changes what users see or do, add one
   plain-language line under `## Unreleased` in `CHANGELOG.md` (no relative
-  links: the top section becomes the release notes). Before merging into
-  `main`, rename that heading to today's date in its own commit on `dev`.
+  links: the top section becomes the release notes). Date the heading in the
+  push that goes to the dev branch test (today's date, in that push's last
+  commit), so the merge after the test needs no new commit and no extra CI
+  run. The date stays if the release slips; later fixes go under it.
 - **Commit messages:** a type prefix (`feat:`, `fix:`, `test:`, `ci:`, `docs:`),
   one topic per commit.
 - **Identity:** every commit is by `bpeterme` with the noreply email (GitHub
