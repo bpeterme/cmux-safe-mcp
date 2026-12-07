@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **Docs:** the pane commands example shows a second agent, `codex-worker = cbox codex`.
+
 ## 2026-12-04
 
 - **Sidebar cleanup:** when a session ends, its status, progress bar and checklist items in cmux's sidebar are cleared. Entries left by a server that was killed are cleared by the next one that starts. The log stays.

@@ -61,8 +61,12 @@ max_panes = 4                  # panes open at once on this Mac (1-8, default 4)
 lead_width = 60                # the agent's pane keeps this % of the width next to one column (50-90, default 60)
 
 [commands]                     # what a pane may run; the agent picks a name
-worker    = cbox
+worker       = cbox
+codex-worker = cbox codex      # another agent: say which in the name
 ```
+
+A name that says which agent it starts (`codex-worker`) lets the agent pick
+without asking you.
 
 A pane runs its command with `exec`: it closes when the command ends. Only the
 session that opened a pane can type into it, read it or close it; a session
