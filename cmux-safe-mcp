@@ -1629,6 +1629,8 @@ def check(verbose=False, say=print):
     risky = [PERMISSION_TEXT[p].lower() for p in RISKY if p in cfg["allow"]]
     if risky:
         say("⚠ also: " + ", ".join(risky))
+    if cfg["commands"] and "helpers" not in cfg["allow"]:
+        say("ℹ [commands] is set, but helper panes are off: add helpers to allow (or tick it in csafe setup)")
     if os.environ.get("CMUX_WORKSPACE_ID"):
         say("ℹ run this from a terminal outside cmux too: cbox's relay runs outside cmux")
     if not verbose:

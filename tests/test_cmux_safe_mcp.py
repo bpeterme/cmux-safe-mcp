@@ -985,6 +985,14 @@ class PermissionTests(Base):
         self.write_config(settings="allow =")
         self.assertNotIn("⚠", self.check())
 
+    def test_check_says_when_commands_are_set_but_panes_are_off(self):
+        self.write_config(settings="allow = organize\n[commands]\nworker = cbox")
+        self.assertIn("ℹ [commands] is set, but helper panes are off: add helpers to allow", self.check())
+        self.write_config(settings="allow = organize, helpers\n[commands]\nworker = cbox")
+        self.assertNotIn("helper panes are off", self.check())
+        self.write_config(settings="allow = organize")
+        self.assertNotIn("helper panes are off", self.check())
+
 
 class SetupTests(Base):
     def setup(self, *answers):
