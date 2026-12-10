@@ -80,11 +80,11 @@ without cbox, and nothing in it may depend on cbox.
   failure locally and push the fix with the next push, never a push just to
   debug.
 - **Changelog:** with every commit that changes what users see or do, add one
-  plain-language line under `## Unreleased` in `CHANGELOG.md` (no relative
-  links: the top section becomes the release notes). Date the heading in the
-  push that goes to the dev branch test (today's date, in that push's last
-  commit), so the merge after the test needs no new commit and no extra CI
-  run. The date stays if the release slips; later fixes go under it.
+  plain-language line to the top section of `CHANGELOG.md` (no relative links:
+  that section becomes the release notes). The first such commit after a
+  release opens `## <today's date>`; later ones go under it until the release.
+  Never `## Unreleased`, never a rename: the release takes its version from
+  that date, so the merge into `main` needs no new commit and no extra CI run.
 - **Commit messages:** a type prefix (`feat:`, `fix:`, `test:`, `ci:`, `docs:`),
   one topic per commit.
 - **Identity:** every commit is by `bpeterme` with the noreply email (GitHub
@@ -113,7 +113,8 @@ without cbox, and nothing in it may depend on cbox.
 ## Releases
 
 Every push to `main` releases automatically (`.github/workflows/release.yml`,
-same as claudebox): once the Test workflow passes, it tags `YYYY.MM.DD.N`,
+same as claudebox): once the Test workflow passes, it tags `YYYY.MM.DD.N`
+(the date of the changelog's top heading, never below a released version),
 creates the GitHub release and updates the formula in the tap
 `bpeterme/homebrew-cmux-safe-mcp`. Never ask the user to tag by hand.
 

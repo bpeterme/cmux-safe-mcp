@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-07
 
 - **`csafe check` notices a missing helpers:** when your settings name pane commands but don't allow helper panes, it tells you how to turn them on.
 - **Docs:** the pane commands example shows a second agent, `codex-worker = cbox codex`.
