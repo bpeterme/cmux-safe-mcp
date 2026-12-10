@@ -4,7 +4,7 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-07
 
-- **`csafe focused`:** tells other programs whether a session's pane is the one you look at (exit 0) or not (exit 1). With cbox, replies are then read aloud only in that pane (`when = cmux-safe-mcp focused` in its `say` resource).
+- **`csafe focused`:** tells other programs whether a session's workspace is the one you look at (exit 0) or not (exit 1). With cbox, replies are then read aloud only when you look at that workspace (`when = cmux-safe-mcp focused` in its `say` resource).
 - **`csafe check` notices a missing helpers:** when your settings name pane commands but don't allow helper panes, it tells you how to turn them on.
 - **Docs:** the pane commands example shows a second agent, `codex-worker = cbox codex`.
 

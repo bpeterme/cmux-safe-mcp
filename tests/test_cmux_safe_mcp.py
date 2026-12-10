@@ -1382,8 +1382,8 @@ class TipsTests(Base):
 
 
 class FocusedTests(Base):
-    """csafe focused: exit 0 only when the session's pane has the focus and cmux is in front."""
-    SF = "AAAAAAAA-1111-4222-8333-444444444444"
+    """csafe focused: exit 0 only when the session's workspace is shown and cmux is in front."""
+    WS = "AAAAAAAA-1111-4222-8333-444444444444"
 
     def setUp(self):
         super().setUp()
@@ -1399,53 +1399,55 @@ class FocusedTests(Base):
         os.chmod(os.path.join(bin_dir, "lsappinfo"), 0o755)
         os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
         self.set_front("com.example.cmux")
-        os.environ["CMUX_SURFACE_ID"] = self.SF
+        os.environ["CMUX_WORKSPACE_ID"] = self.WS
 
     def set_front(self, bundle):
         with open(self.front, "w") as f:
             f.write(bundle)
 
-    def set_focus(self, surface_id, surface_ref="surface:7"):
+    def set_focus(self, workspace_id, workspace_ref="workspace:7"):
+        # As cmux 0.65 reports it: the pane in "focused" need not be the one you clicked.
         with open(os.path.join(self.t, "identify.json"), "w") as f:
             json.dump({"bundle_identifier": "com.example.cmux",
-                       "focused": {"surface_ref": surface_ref, "surface_id": surface_id,
-                                   "workspace_ref": "workspace:1"}}, f)
+                       "focused": {"surface_id": "BBBBBBBB-0000-4000-8000-000000000000",
+                                   "surface_ref": "surface:3", "workspace_id": workspace_id,
+                                   "workspace_ref": workspace_ref}}, f)
 
     def run_focused(self):
         err = io.StringIO()
         with unittest.mock.patch("sys.stderr", err):
             return m.main(["csafe", "focused"]), err.getvalue()
 
-    def test_in_front(self):
-        self.set_focus(self.SF.lower())
+    def test_in_front_whichever_pane(self):
+        self.set_focus(self.WS.lower())
         self.assertEqual(self.run_focused(), (0, ""))
         argv = self.calls()[-1]["argv"]
         self.assertEqual(argv, ["identify", "--json", "--id-format", "both", "--no-caller"])
-        self.assertIsNone(self.calls()[-1]["sf"])  # cmux never gets the surface as a default target
+        self.assertIsNone(self.calls()[-1]["ws"])  # cmux never gets the workspace as a default target
 
     def test_a_ref_works_too(self):
-        os.environ["CMUX_SURFACE_ID"] = "surface:7"
-        self.set_focus("BBBBBBBB-0000-4000-8000-000000000000")
+        os.environ["CMUX_WORKSPACE_ID"] = "workspace:7"
+        self.set_focus("CCCCCCCC-0000-4000-8000-000000000000")
         self.assertEqual(self.run_focused()[0], 0)
 
-    def test_other_pane_focused(self):
-        self.set_focus("BBBBBBBB-0000-4000-8000-000000000000")
+    def test_other_workspace_shown(self):
+        self.set_focus("CCCCCCCC-0000-4000-8000-000000000000", "workspace:8")
         self.assertEqual(self.run_focused(), (1, ""))
 
     def test_other_app_in_front(self):
-        self.set_focus(self.SF)
+        self.set_focus(self.WS)
         self.set_front("com.example.browser")
         self.assertEqual(self.run_focused(), (1, ""))
 
     def test_cannot_tell(self):
-        os.environ.pop("CMUX_SURFACE_ID")
+        os.environ.pop("CMUX_WORKSPACE_ID")
         code, err = self.run_focused()
         self.assertEqual(code, 2)
-        self.assertIn("CMUX_SURFACE_ID is missing", err)
-        os.environ["CMUX_SURFACE_ID"] = self.SF
+        self.assertIn("CMUX_WORKSPACE_ID is missing", err)
+        os.environ["CMUX_WORKSPACE_ID"] = self.WS
         code, err = self.run_focused()            # fake cmux has no identify.json: prints OK, no JSON
         self.assertEqual((code, err.strip()), (2, "✖ cmux identify gave no JSON"))
-        self.set_focus(self.SF)
+        self.set_focus(self.WS)
         os.remove(self.front)                     # lsappinfo says nothing
         code, err = self.run_focused()
         self.assertEqual(code, 2)
