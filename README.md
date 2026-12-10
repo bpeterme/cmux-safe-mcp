@@ -151,6 +151,23 @@ when several sessions share a container. Without it, cmux-safe-mcp takes the one
 folder the client started in. If neither works, the agent can still list and
 arrange workspaces, but not notify you, set its status or write to its log.
 
+## Is a session's workspace in front?
+
+`csafe focused` (or `cmux-safe-mcp focused`) answers it for other programs on
+the Mac, with nothing on stdout: exit 0 when the workspace in
+`CMUX_WORKSPACE_ID` is shown and cmux is the app in front, 1 when not, 2 when
+it can't tell (the reason goes to stderr). It checks the workspace, not the
+pane: cmux reports no pane focus that follows your clicks. It only reads which
+workspace is shown; it is not a tool agents can call. cbox uses it to read
+replies aloud only in the workspace you look at:
+
+```ini
+# cbox warden edit
+[say]
+type = say
+when = cmux-safe-mcp focused
+```
+
 ## Tests
 
 ```sh

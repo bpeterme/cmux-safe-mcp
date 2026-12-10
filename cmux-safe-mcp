@@ -1629,6 +1629,8 @@ def check(verbose=False, say=print):
     risky = [PERMISSION_TEXT[p].lower() for p in RISKY if p in cfg["allow"]]
     if risky:
         say("⚠ also: " + ", ".join(risky))
+    if cfg["commands"] and "helpers" not in cfg["allow"]:
+        say("ℹ [commands] is set, but helper panes are off: add helpers to allow (or tick it in csafe setup)")
     if os.environ.get("CMUX_WORKSPACE_ID"):
         say("ℹ run this from a terminal outside cmux too: cbox's relay runs outside cmux")
     if not verbose:
@@ -1876,6 +1878,62 @@ def setup_cmd(ask=input, say=print, clear=lambda: None):
     return check(say=say)
 
 
+# --- focused: is a session's workspace in front? -------------------------------
+#
+# For programs on the Mac that act only where the user looks, such as cbox's
+# spoken replies (when = cmux-safe-mcp focused). Not an MCP tool: it reads only
+# which workspace is shown, and whether cmux is the app in front. It checks the
+# workspace, not the pane: cmux 0.65 reports no pane focus that follows clicks.
+
+def frontmost_bundle():
+    """The bundle id of the app in front (macOS lsappinfo), or None."""
+    exe = shutil.which("lsappinfo")
+    if not exe:
+        return None
+    try:
+        asn = subprocess.run([exe, "front"], capture_output=True, text=True, timeout=2).stdout.strip()
+        if not asn:
+            return None
+        out = subprocess.run([exe, "info", "-only", "bundleid", asn], capture_output=True, text=True,
+                             timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r'bundleid"?\s*=\s*"([^"]+)"', out, re.I)
+    return m.group(1) if m else None
+
+
+def focused():
+    """0: the workspace in CMUX_WORKSPACE_ID is shown and cmux is in front;
+    1: it isn't; 2: can't tell (message on stderr)."""
+    workspace = os.environ.get("CMUX_WORKSPACE_ID", "")
+    if not WORKSPACE_RE.match(workspace):
+        print("✖ CMUX_WORKSPACE_ID is missing: run it with the environment of a cmux terminal", file=sys.stderr)
+        return 2
+    try:
+        try:
+            cfg = load_config()
+        except Refused:
+            cfg = {}  # no settings file: cmux from PATH
+        data = json.loads(cmux(cfg, ["identify", "--json", "--id-format", "both", "--no-caller"]))
+    except Refused as e:
+        print(f"✖ {e}", file=sys.stderr)
+        return 2
+    except ValueError:
+        print("✖ cmux identify gave no JSON", file=sys.stderr)
+        return 2
+    now = data.get("focused") if isinstance(data, dict) else None
+    if not isinstance(now, dict):
+        print("✖ cmux identify does not say which workspace is shown", file=sys.stderr)
+        return 2
+    if workspace.lower() not in {str(now.get(k, "")).lower() for k in ("workspace_id", "workspace_ref")}:
+        return 1
+    front, own = frontmost_bundle(), data.get("bundle_identifier")
+    if front is None or not own:
+        print("✖ can't tell which app is in front (needs macOS lsappinfo)", file=sys.stderr)
+        return 2
+    return 0 if front == own else 1
+
+
 HELP = """csafe — cmux-safe-mcp: only the safe parts of cmux, as an MCP server
 
 Setup and checks
@@ -1886,6 +1944,11 @@ Setup and checks
 
 As an MCP server
   cmux-safe-mcp                what MCP clients start (Claude Code, cbox, …)
+
+For other programs
+  csafe focused                exit 0 when the workspace in $CMUX_WORKSPACE_ID is
+                               shown and cmux is in front, 1 when not, 2 when
+                               it can't tell (e.g. cbox: when = cmux-safe-mcp focused)
 
 Settings: {path}
 Docs: https://github.com/bpeterme/cmux-safe-mcp/blob/main/docs/install.md
@@ -1903,6 +1966,8 @@ def main(argv):
     if argv[1:] in (["--version"], ["version"]):
         print(f"cmux-safe-mcp {VERSION}")
         return 0
+    if argv[1:] == ["focused"]:
+        return focused()
     if argv[1:] in (["--help"], ["-h"], ["help"]) or (not argv[1:] and sys.stdin.isatty()):
         print(HELP.format(path=tilde(config_path())))
         return 0

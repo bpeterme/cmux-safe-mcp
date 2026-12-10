@@ -16,7 +16,8 @@ folder  = ~/Workspace            # where repos go (default: ~/Workspace)
 
 # helpers: what a pane may run, by name. The agent picks a name, never a command.
 # [commands]
-# worker = cbox
+# worker       = cbox
+# codex-worker = cbox codex
 
 # One section per git host; any name ("settings" and "commands" are taken). For a bare repo name, the first host
 # that has the repo wins.

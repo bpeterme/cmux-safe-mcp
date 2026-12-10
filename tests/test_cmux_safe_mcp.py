@@ -2,7 +2,7 @@
 
 Run: python3 -m unittest discover -s tests   (or: bash tests/run.sh)
 """
-import importlib.machinery, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, textwrap, unittest
+import importlib.machinery, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, textwrap, unittest, unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "cmux-safe-mcp")
@@ -74,6 +74,8 @@ FAKE_CMUX = textwrap.dedent("""\
     elif sys.argv[1:3] == ["todo", "list"] and "--json" in sys.argv:
         todo = os.path.join(here, "todo.json")
         print(open(todo).read() if os.path.exists(todo) else '{"items": []}')
+    elif sys.argv[1] == "identify" and os.path.exists(os.path.join(here, "identify.json")):
+        print(open(os.path.join(here, "identify.json")).read())
     elif sys.argv[1] == "list-panes":
         layout = os.path.join(here, "panes-layout.json")
         print(open(layout).read() if os.path.exists(layout) else "Error: no layout")
@@ -985,6 +987,14 @@ class PermissionTests(Base):
         self.write_config(settings="allow =")
         self.assertNotIn("⚠", self.check())
 
+    def test_check_says_when_commands_are_set_but_panes_are_off(self):
+        self.write_config(settings="allow = organize\n[commands]\nworker = cbox")
+        self.assertIn("ℹ [commands] is set, but helper panes are off: add helpers to allow", self.check())
+        self.write_config(settings="allow = organize, helpers\n[commands]\nworker = cbox")
+        self.assertNotIn("helper panes are off", self.check())
+        self.write_config(settings="allow = organize")
+        self.assertNotIn("helper panes are off", self.check())
+
 
 class SetupTests(Base):
     def setup(self, *answers):
@@ -1369,6 +1379,81 @@ class TipsTests(Base):
         p = subprocess.run([sys.executable, SCRIPT, "check", "-v"], capture_output=True, text=True, timeout=30,
                            env=os.environ)
         self.assertIn("tips: none ([tips] all = off)", p.stdout)
+
+
+class FocusedTests(Base):
+    """csafe focused: exit 0 only when the session's workspace is shown and cmux is in front."""
+    WS = "AAAAAAAA-1111-4222-8333-444444444444"
+
+    def setUp(self):
+        super().setUp()
+        bin_dir = os.path.join(self.t, "bin")
+        os.makedirs(bin_dir)
+        self.front = os.path.join(self.t, "front")
+        with open(os.path.join(bin_dir, "lsappinfo"), "w") as f:
+            f.write(textwrap.dedent(f"""\
+                #!/bin/sh
+                [ "$1" = front ] && {{ echo 'ASN:0x0-0x1:'; exit 0; }}
+                [ -e "{self.front}" ] && printf '    bundleID="%s"\\n' "$(cat "{self.front}")"
+                """))
+        os.chmod(os.path.join(bin_dir, "lsappinfo"), 0o755)
+        os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
+        self.set_front("com.example.cmux")
+        os.environ["CMUX_WORKSPACE_ID"] = self.WS
+
+    def set_front(self, bundle):
+        with open(self.front, "w") as f:
+            f.write(bundle)
+
+    def set_focus(self, workspace_id, workspace_ref="workspace:7"):
+        # As cmux 0.65 reports it: the pane in "focused" need not be the one you clicked.
+        with open(os.path.join(self.t, "identify.json"), "w") as f:
+            json.dump({"bundle_identifier": "com.example.cmux",
+                       "focused": {"surface_id": "BBBBBBBB-0000-4000-8000-000000000000",
+                                   "surface_ref": "surface:3", "workspace_id": workspace_id,
+                                   "workspace_ref": workspace_ref}}, f)
+
+    def run_focused(self):
+        err = io.StringIO()
+        with unittest.mock.patch("sys.stderr", err):
+            return m.main(["csafe", "focused"]), err.getvalue()
+
+    def test_in_front_whichever_pane(self):
+        self.set_focus(self.WS.lower())
+        self.assertEqual(self.run_focused(), (0, ""))
+        argv = self.calls()[-1]["argv"]
+        self.assertEqual(argv, ["identify", "--json", "--id-format", "both", "--no-caller"])
+        self.assertIsNone(self.calls()[-1]["ws"])  # cmux never gets the workspace as a default target
+
+    def test_a_ref_works_too(self):
+        os.environ["CMUX_WORKSPACE_ID"] = "workspace:7"
+        self.set_focus("CCCCCCCC-0000-4000-8000-000000000000")
+        self.assertEqual(self.run_focused()[0], 0)
+
+    def test_other_workspace_shown(self):
+        self.set_focus("CCCCCCCC-0000-4000-8000-000000000000", "workspace:8")
+        self.assertEqual(self.run_focused(), (1, ""))
+
+    def test_other_app_in_front(self):
+        self.set_focus(self.WS)
+        self.set_front("com.example.browser")
+        self.assertEqual(self.run_focused(), (1, ""))
+
+    def test_cannot_tell(self):
+        os.environ.pop("CMUX_WORKSPACE_ID")
+        code, err = self.run_focused()
+        self.assertEqual(code, 2)
+        self.assertIn("CMUX_WORKSPACE_ID is missing", err)
+        os.environ["CMUX_WORKSPACE_ID"] = self.WS
+        code, err = self.run_focused()            # fake cmux has no identify.json: prints OK, no JSON
+        self.assertEqual((code, err.strip()), (2, "✖ cmux identify gave no JSON"))
+        self.set_focus(self.WS)
+        os.remove(self.front)                     # lsappinfo says nothing
+        code, err = self.run_focused()
+        self.assertEqual(code, 2)
+        self.assertIn("which app is in front", err)
+        open(os.path.join(self.t, "cmux.fail"), "w").close()
+        self.assertEqual(self.run_focused()[0], 2)
 
 
 class VersionTests(Base):
