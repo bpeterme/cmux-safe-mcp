@@ -86,7 +86,7 @@ In the settings file the boxes are one line, e.g.
 | `cmux_screen_read`, `cmux_screenshot` | terminals ⚠ | The last lines of any terminal in a workspace; a picture of the front cmux window |
 | `cmux_agent_message`, `cmux_agent_inbox` | messages ⚠ | Sends a message to the agent running in another workspace (with several there, the agent names one); reads the messages sent to this session |
 | `cmux_browser_open` | web ⚠ | Opens a web page in cmux's browser, for you to look at (with cmux's browser switched off, nothing opens); no clicking, typing or reading it |
-| `cmux_history` | history ⚠ | cmux's agent sessions, and a search in them |
+| `cmux_history` | history ⚠ | A search in the prompts and replies of the agent sessions cmux keeps |
 | `cmux_activity` | programs ⚠ | The agents running in all workspaces (without their replies), all notifications, or recent cmux events |
 
 **Never offered, whatever you tick:** typing or pasting into any terminal the agent

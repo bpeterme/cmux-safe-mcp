@@ -1362,13 +1362,11 @@ def tool_browser_open(cfg, args):
 
 
 def tool_history(cfg, args):
-    """allow = history: agent sessions cmux keeps, or a search in their prompts and replies."""
-    query = text_arg(args, "query", 200, required=False)
+    """allow = history: a search in the prompts and replies of the agent sessions cmux keeps."""
+    query = text_arg(args, "query", 200)
     limit = args.get("limit", 20)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise Refused("limit must be a number from 1 to 100")
-    if query is None:
-        return {"sessions": cmux(cfg, ["agent", "list", "--limit", str(limit)])}
     return {"found": cmux(cfg, ["agent", "search", query, "-n", str(limit)])}
 
 
@@ -1486,8 +1484,8 @@ TOOLS = [
      {"mark_read": {"type": "boolean"}}, []),
     ("cmux_browser_open", tool_browser_open, "Opens a web page in a new cmux browser tab in this session's "
      "workspace, for the user to look at.", {"url": {"type": "string"}}, ["url"]),
-    ("cmux_history", tool_history, "Agent sessions cmux keeps, or a search in their prompts and replies.",
-     {"query": {"type": "string"}, "limit": {"type": "integer", "description": "1 to 100, default 20"}}, []),
+    ("cmux_history", tool_history, "Searches the prompts and replies of the agent sessions cmux keeps.",
+     {"query": {"type": "string"}, "limit": {"type": "integer", "description": "1 to 100, default 20"}}, ["query"]),
     ("cmux_activity", tool_activity, "The coding agents in all workspaces (name, state, title), all cmux "
      "notifications, or recent cmux events.", {"kind": {"type": "string", "enum": list(ACTIVITY)}}, ["kind"]),
     ("cmux_pane_close", tool_pane_close, "Closes a pane this session opened and ends what runs in it.", PANE, ["pane"]),

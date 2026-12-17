@@ -52,7 +52,7 @@ use `--json`; a change answers `{"revision", "value"}`.
 | `cmux_agent_message` | `terminal list --agents` (the agents in `<w>`; never their `last_reply`), then `agent message <name or term> --from <own workspace title> -- <text>` |
 | `cmux_agent_inbox` | `agent inbox <own terminal> [--ack]` |
 | `cmux_browser_open` | `browser open <http(s) url> --workspace <ws>` |
-| `cmux_history` | `agent list --limit <n>` (running and ended agents); `agent search <query> -n <n>` |
+| `cmux_history` | `agent search <query> -n <n>` (a query is required) |
 | `cmux_activity` | `terminal list --agents` (name, harness, status, workspace, title only); `notification list --limit 100`; `events --timeout 2 --no-heartbeats` (exit 124 at the timeout is fine) |
 
 ## Checked on the Mac (2026-12-17, cmux 2.0.0)
@@ -77,7 +77,8 @@ use `--json`; a change answers `{"revision", "value"}`.
   --target`, `workspace move-to-window --target --window`, `window screenshot
   --out` (writes that file), `workspace create --shell` (runs in `--cwd`),
   `update --description` (`extra.description`) and `agent inbox <term>` all work.
-- `agent ls --all` lists only acpmux sessions, hence `agent list` for history.
+- `agent ls --all` lists only acpmux sessions, and `agent list` showed no
+  ended agents, hence search only for history.
 - An agent started by hand has no name (`name` null in `terminal list --agents`).
 
 ## Checklist on the Mac
@@ -89,7 +90,6 @@ above prints.
 ```sh
 cmux --json terminal list --agents                                               # agents with name (often null) and terminal
 cmux agent message term_… --from check -- "hello"                                # the agent in that terminal gets the message
-cmux --json agent list --limit 5                                                 # running and ended agents
 ```
 
 If a line does not do what its comment says, note the line and cmux's output:
@@ -119,7 +119,7 @@ several repos, give `repo` (e.g. `cmux-safe-mcp`) to `cmux_show` diff and
 | `cmux_agent_message` to a workspace running an agent | the message arrives there |
 | `cmux_agent_inbox` | messages sent to this session |
 | `cmux_browser_open` url `https://example.com` | a browser tab (cmux's, or your default browser when cmux's is off) |
-| `cmux_history`, then query = a word from an old session | session list; matches |
+| `cmux_history` query = a word from an old session | matches (none when cmux keeps no sessions) |
 | `cmux_activity` agents, notifications, events | each returns within a few seconds; agents without their replies |
 
 Then untick everything in `csafe setup`: a new session has only the always-on

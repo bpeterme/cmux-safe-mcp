@@ -857,11 +857,11 @@ class TrustTests(Base):
             self.refused("cmux_browser_open", {"url": bad})
 
     def test_history_and_activity(self):
-        self.call("cmux_history")
+        self.assertIn("query is missing", self.refused("cmux_history"))
         self.call("cmux_history", {"query": "deploy", "limit": 5})
         self.call("cmux_activity", {"kind": "notifications"})
         self.assertEqual(self.argv("agent") + self.argv("notification"), [
-            ["agent", "list", "--limit", "20"], ["agent", "search", "deploy", "-n", "5"],
+            ["agent", "search", "deploy", "-n", "5"],
             ["notification", "list", "--limit", "100"]])
         self.assertEqual(self.call("cmux_activity", {"kind": "events"})["events"].splitlines()[0], '{"seq": 1}')
         self.write_json("agents.json", AGENTS)
