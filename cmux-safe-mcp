@@ -22,8 +22,7 @@ from fnmatch import fnmatchcase
 VERSION = "dev"  # set by the Homebrew formula: the release date (YYYY.MM.DD.N) or HEAD-<sha>
 DEFAULT_FOLDER = "~/Workspace"
 DEFAULT_CLONE = "git@github.com:{repo}.git"
-COLORS = ("Red", "Crimson", "Orange", "Amber", "Olive", "Green", "Teal", "Aqua",
-          "Blue", "Navy", "Indigo", "Purple", "Magenta", "Rose", "Brown", "Charcoal")
+COLORS = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "grey")  # cmux's named colors
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 # A repo: owner/name (GitHub) or group/subgroup/.../name (GitLab, up to 20
 # groups deep). Each part: letters, digits, '_', '-', '.', never starting with
@@ -33,14 +32,17 @@ REPO_RE = re.compile(rf"^{REPO_PART}(?:/{REPO_PART}){{1,20}}$")
 PATTERN_PART = r"[A-Za-z0-9_*?][A-Za-z0-9_.*?-]{0,99}"
 PATTERN_RE = re.compile(rf"^{PATTERN_PART}(?:/{PATTERN_PART}){{1,20}}$")
 SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
-WORKSPACE_RE = re.compile(r"^(workspace:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
-                          r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
-WINDOW_RE = re.compile(r"^(window:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
-                       r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
+# cmux 2.0 names every object by kind and 32 hex digits (ws_..., pane_..., ...).
+def _id_re(kind):
+    return re.compile(rf"^{kind}_[0-9a-f]{{32}}$")
+
+
+WORKSPACE_RE, WINDOW_RE, SCREEN_RE = _id_re("ws"), _id_re("win"), _id_re("screen")
+PANE_RE, TAB_RE, TERMINAL_RE, SPLIT_RE, CHECK_RE = (_id_re("pane"), _id_re("tab"), _id_re("term"), _id_re("split"),
+                                                    _id_re("chk"))
+ANY_ID_RE = re.compile(r"^[a-z]+_[0-9a-f]{32}$")
 UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 STATUS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
-SURFACE_RE = re.compile(r"^(surface:\d{1,20}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
-                        r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$")
 COMMAND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 # What the agent may do, ticked in csafe setup or listed in allow =
 # (docs/plans/setup.md). Each stands alone; notify, status, progress, log and
@@ -52,18 +54,15 @@ SETTINGS_KEYS = {"folder", "allow", "cmux", "command", "max_panes", "lead_width"
 DEFAULT_MAX_PANES = 4
 COLUMN_PANES = 4  # panes per column right of the session's own; two columns, so 8 panes at most
 DEFAULT_LEAD_WIDTH = 60  # percent of the window the session's own pane keeps when it opens panes
-# Keys a pane may get, by the name the agent uses: cmux send-key's names.
+# Keys a pane may get, by the name the agent uses: cmux terminal keys' names.
 KEYS = {"enter": "enter", "escape": "escape", "tab": "tab", "up": "up", "down": "down",
-        "ctrl-c": "ctrl-c"}
+        "ctrl-c": "ctrl+c"}
 READ_LINES_MAX = 200
-PANE_RE = re.compile(r"^pane:\d{1,20}$")
-SIZES = {"wider": ("width", True), "narrower": ("width", False), "taller": ("height", True),
-         "shorter": ("height", False)}
-RESIZE_MAX = 2000  # points
-BORDER_SLACK = 12  # points: panes this close count as sharing a border (the divider sits between them)
+SIZES = {"wider": ("horizontal", True), "narrower": ("horizontal", False), "taller": ("vertical", True),
+         "shorter": ("vertical", False)}
+RESIZE_MAX = 40  # percent of the space a split shares out
+SPLIT_LIMITS = (0.1, 0.9)  # cmux keeps a divider between 10% and 90%
 SOURCE_KEYS = {"repos", "clone"}
-# Fields of cmux's workspace list passed on. Not the others: cmux also reports
-# the latest messages of agents running in each workspace.
 # When to use a tool, added to its description as "Tip: ...". These are habits,
 # not limits: the user's [tips] replace them; the limits stay in the code.
 TIPS = {
@@ -79,7 +78,9 @@ TIPS = {
     "cmux_pane_open": "Close the panes you opened (cmux_pane_close) when their task is done: nobody else can.",
 }
 TIP_MAX = 300
-LIST_FIELDS = ("ref", "title", "custom_color", "description", "current_directory", "pinned", "selected")
+# What cmux_list passes on of each workspace. Nothing else: cmux's workspace
+# list also has its tabs' names, and agents report what they work on there.
+LIST_FIELDS = ("workspace", "title", "color", "description", "folder", "pinned", "selected")
 
 
 # How setup and check name each permission, and the risk of the riskier ones.
@@ -226,17 +227,26 @@ def tilde(path):
 
 
 # --- cmux -----------------------------------------------------------------------
+#
+# cmux 2.0's CLI: `cmux [--json] <scope> <id> <action>`, every object named by
+# its id (ws_..., pane_..., tab_..., term_...). Workspaces, panes, tabs and
+# terminals live in cmux's session daemon; windows, viewers and the browser need
+# the cmux app, which answers on its control socket only when cmux's setting
+# automation.socketControlMode lets it.
+
+SOCKET_HINT = (" — is cmux open? cmux-safe-mcp needs cmux's app socket: in ~/.config/cmux-next/cmux-next.json "
+               "(cmux: Settings > Developer > Settings File) set \"automation\": {\"socketControlMode\": \"automation\"}")
+
 
 def cmux(cfg, args, cwd=None, timed_out_ok=False):
     """Output of the cmux CLI with args, as a list (never a shell). The caller's
-    workspace and surface are dropped from the environment, so nothing targets
-    a workspace by default: every command names its workspace."""
+    workspace and terminal are dropped from the environment, so nothing targets
+    one by default: every command names its object by id."""
     exe = os.path.expanduser(cfg["cmux"]) if cfg.get("cmux") else shutil.which("cmux")
     if not exe:
         raise Refused("cmux command not found — set its path in the settings: [settings] cmux = <path> "
                       "(in a cmux terminal: command -v cmux)")
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("CMUX_") or k in ("CMUX_SOCKET_PATH", "CMUX_SOCKET_PASSWORD")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CMUX_") or k == "CMUX_SOCKET_PATH"}
     env["CMUX_QUIET"] = "1"
     try:
         p = subprocess.run([exe] + args, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -244,63 +254,109 @@ def cmux(cfg, args, cwd=None, timed_out_ok=False):
     except (OSError, subprocess.SubprocessError) as e:
         raise Refused(f"cmux did not run: {e.__class__.__name__}")
     out, errs = p.stdout.decode(errors="replace").strip(), p.stderr.decode(errors="replace").strip()
-    if p.returncode != 0 and timed_out_ok and "timed out" in errs.lower():
+    if p.returncode != 0 and timed_out_ok and (p.returncode == 124 or "timed_out" in out or "timed out" in errs.lower()):
         return out  # cmux events: the wait ended; what came so far is the answer
     if p.returncode != 0:
-        msg = (errs or out)[-300:] or "no output"
-        hint = (" — cmux lets in only processes started in cmux terminals by default; in cmux's settings, "
-                "choose password mode (cmux then uses the password saved there)") if "denied" in msg.lower() else ""
-        raise Refused(f"cmux {args[0]} failed: {msg}{hint}")
+        raise Refused(f"cmux {command_name(args)} failed: {cmux_error(errs or out)}")
     return out
 
 
-def workspaces(cfg, window=None):
+def command_name(args):
+    """The command's words without options and ids, e.g. 'workspace rename'."""
+    return " ".join([a for a in args if not a.startswith("-") and not ANY_ID_RE.match(a)][:2])
+
+
+def cmux_error(text):
+    """cmux's own message (with --json it prints errors as JSON), and what to do
+    when the app's socket is closed or refuses."""
+    msg = text
+    for line in text.splitlines():
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("message"), str):
+            msg = data["message"]
+            break
+    msg = msg.strip()[-300:] or "no output"
+    low = msg.lower()
+    if "denied" in low or "no cmux app is running" in low:
+        msg += SOCKET_HINT
+    return msg
+
+
+def cmuxj(cfg, args, cwd=None):
+    """cmux's JSON answer to args; a change's answer comes as its value."""
+    out = cmux(cfg, ["--json"] + args, cwd=cwd)
     try:
-        data = json.loads(cmux(cfg, ["list-workspaces", "--json", *(["--window", window] if window else [])]))
+        data = json.loads(out)
     except ValueError:
-        raise Refused("cmux list-workspaces gave no JSON")
-    items = data.get("workspaces") if isinstance(data, dict) else None
+        raise Refused(f"cmux {command_name(args)} gave no JSON")
+    return data["value"] if isinstance(data, dict) and "value" in data and "revision" in data else data
+
+
+def workspaces(cfg):
+    """Every workspace of the session, with its panes and tabs (--tree)."""
+    items = cmuxj(cfg, ["workspace", "list", "--tree"])
     if not isinstance(items, list):
-        raise Refused("cmux list-workspaces gave no workspace list")
-    return [w for w in items if isinstance(w, dict)]
+        raise Refused("cmux workspace list gave no workspace list")
+    return [w for w in items if isinstance(w, dict) and WORKSPACE_RE.match(str(w.get("id", "")))]
 
 
-def window_ids(cfg):
-    """The ids of all cmux windows, or [] when cmux gives none."""
-    try:
-        data = json.loads(cmux(cfg, ["list-windows", "--json"]))
-    except (Refused, ValueError):
-        return []
-    return [w["id"] for w in data if isinstance(w, dict) and isinstance(w.get("id"), str)
-            and WINDOW_RE.match(w["id"])] if isinstance(data, list) else []
+def ws_folder(w):
+    """The folder of a workspace: the one of its first terminal."""
+    for pane in w.get("panes") or []:
+        for tab in (pane.get("tabs") if isinstance(pane, dict) else None) or []:
+            if isinstance(tab, dict) and tab.get("content_kind") == "terminal" and isinstance(tab.get("cwd"), str):
+                return tab["cwd"]
+    return None
 
 
-def every_workspace(cfg):
-    """The workspaces of all cmux windows: list-workspaces alone shows only the
-    front window's, and the session's own may be in another."""
-    ids = window_ids(cfg)
-    if len(ids) < 2:
-        return workspaces(cfg)
-    return [w for i in ids for w in workspaces(cfg, i)]
+def ws_key(w):
+    extra = w.get("extra") if isinstance(w.get("extra"), dict) else {}
+    return str(extra.get("key", "")).lower()
 
 
 def own_workspace(items):
-    """The ref of the workspace this session runs in, or None: cmux sets
-    CMUX_WORKSPACE_ID in its terminals, and an MCP client started there (or
-    cbox's relay) passes it on. Without it, the one workspace whose folder is
-    the folder the client was started in (PWD)."""
-    wid = os.environ.get("CMUX_WORKSPACE_ID", "")
+    """The id of the workspace this session runs in, or None. cmux sets
+    CMUX_WORKSPACE_ID in its terminals (the workspace's key, a UUID), and an MCP
+    client started there (or cbox's relay) passes it on. Without it, the one
+    workspace whose folder is the folder the client was started in (PWD)."""
+    wid = os.environ.get("CMUX_WORKSPACE_ID", "").lower()
     if wid:
         for w in items:
-            if wid in (w.get("id"), w.get("ref")):
-                return w.get("ref")
+            if wid in (w["id"], ws_key(w)):
+                return w["id"]
     pwd = os.environ.get("PWD", "")
     if pwd:
-        here = [w for w in items if w.get("current_directory")
-                and os.path.realpath(w["current_directory"]) == os.path.realpath(pwd)]
+        here = [w for w in items if ws_folder(w) and os.path.realpath(ws_folder(w)) == os.path.realpath(pwd)]
         if len(here) == 1:
-            return here[0].get("ref")
+            return here[0]["id"]
     return None
+
+
+def own_terminal():
+    """The calling session's own terminal (cmux sets CMUX_TUI_TERMINAL_ID), or Refused."""
+    term = os.environ.get("CMUX_TUI_TERMINAL_ID", "")
+    if not TERMINAL_RE.match(term):
+        raise Refused("this session's pane is unknown: start the agent (or cbox) from a cmux terminal "
+                      "(cmux sets CMUX_TUI_TERMINAL_ID there)")
+    return term
+
+
+def own_place(cfg):
+    """{"terminal", "tab", "pane", "screen", "cwd"} of the calling session's own terminal."""
+    term = own_terminal()
+    data = cmuxj(cfg, ["terminal", term, "show"])
+    tab = data.get("tab_id") if isinstance(data, dict) else None
+    if not isinstance(tab, str) or not TAB_RE.match(tab):
+        raise Refused("this session's terminal has no tab in cmux: start the agent (or cbox) from a cmux terminal")
+    pane = cmuxj(cfg, ["tab", tab, "show"]).get("pane_id")
+    if not isinstance(pane, str) or not PANE_RE.match(pane):
+        raise Refused("cmux does not say which pane holds this session's tab")
+    screen = cmuxj(cfg, ["pane", pane, "show"]).get("screen_id")
+    return {"terminal": term, "tab": tab, "pane": pane, "cwd": data.get("cwd"),
+            "screen": screen if isinstance(screen, str) and SCREEN_RE.match(screen) else None}
 
 
 # --- argument checks -------------------------------------------------------------
@@ -325,7 +381,7 @@ def text_arg(args, key, limit, required=True):
 def workspace_arg(cfg, args):
     w = args.get("workspace")
     if not isinstance(w, str) or not WORKSPACE_RE.match(w):
-        raise Refused("workspace must be a ref like workspace:12 or a workspace id (see cmux_list)")
+        raise Refused("workspace must be a workspace id like ws_0123…, from cmux_list")
     return w
 
 
@@ -333,11 +389,10 @@ def color_value(repo_or_none, asked):
     """A cmux color name or #RRGGBB as cmux takes it; without asked, a named
     color picked by the repo's name (the same repo always gets the same)."""
     if asked:
-        named = {c.lower(): c for c in COLORS}
         if not isinstance(asked, str):
             raise Refused("color must be a string")
-        if asked.lower() in named:
-            return named[asked.lower()]
+        if asked.lower() in COLORS:
+            return asked.lower()
         if HEX_COLOR_RE.match(asked):
             return asked.upper()
         raise Refused(f"color must be #RRGGBB or one of {', '.join(COLORS)}")
@@ -465,17 +520,17 @@ def tool_open(cfg, args):
                 raise Refused("could not clone — " + "; ".join(failures))
             cloned = True
         color = color_value(repo, args.get("color"))
-        # The first command comes from the user's settings only, never from the agent.
-        start = ["--command", cfg["command"]] if cfg["command"] else []
-        out = cmux(cfg, ["new-workspace", "--name", name, "--cwd", path, *start])
-        m = re.search(r"\bworkspace:\d+\b", out) or re.search(
-            r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b", out)
-        if not m:
-            raise Refused(f"cmux new-workspace gave no workspace: {out[-300:] or 'no output'}")
-        result = {"repo": repo, "source": source, "workspace": m.group(0), "folder": tilde(path),
+        # The first command comes from the user's settings only, never from the agent;
+        # the user's shell takes over when it ends.
+        start = ["--shell", f"{cfg['command']}; exec \"${{SHELL:-/bin/zsh}}\" -l"] if cfg["command"] else []
+        data = cmuxj(cfg, ["workspace", "create", "--name", name, "--cwd", path, *start])
+        wid = data.get("workspace_id") if isinstance(data, dict) else None
+        if not isinstance(wid, str) or not WORKSPACE_RE.match(wid):
+            raise Refused("cmux workspace create gave no workspace id")
+        result = {"repo": repo, "source": source, "workspace": wid, "folder": tilde(path),
                   "cloned": cloned, "color": color}
         try:
-            cmux(cfg, ["workspace-action", "--action", "set-color", "--color", color, "--workspace", m.group(0)])
+            cmux(cfg, ["workspace", wid, "update", "--color", color])
         except Refused as e:
             result["warning"] = f"the workspace is open, but its color is not set: {e}"
         return result
@@ -488,91 +543,92 @@ def window_arg(args, required=False):
     if w is None and not required:
         return None
     if not isinstance(w, str) or not WINDOW_RE.match(w):
-        raise Refused("window must be a window id from cmux_window_list")
+        raise Refused("window must be a window id like win_0123…, from cmux_window_list")
     return w
+
+
+def windows(cfg):
+    items = cmuxj(cfg, ["window", "list"])
+    return [w for w in items if isinstance(w, dict) and WINDOW_RE.match(str(w.get("id", "")))] \
+        if isinstance(items, list) else []
 
 
 def tool_list(cfg, args):
     window = window_arg(args)
-    items = workspaces(cfg, window)
-    own = own_workspace(every_workspace(cfg))
+    items = workspaces(cfg)
+    own = own_workspace(items)
+    if window:
+        shown = next((w.get("workspaces") for w in windows(cfg) if w["id"] == window), None)
+        if not isinstance(shown, list):
+            raise Refused(f"no cmux window {window} (see cmux_window_list)")
+        items = [w for w in items if w["id"] in shown]
     out = []
     for w in items:
-        entry = {"workspace": w.get("ref"), "title": w.get("title"), "color": w.get("custom_color"),
-                 "description": w.get("description"),
-                 "folder": tilde(w["current_directory"]) if w.get("current_directory") else None,
-                 "pinned": bool(w.get("pinned")), "selected": bool(w.get("selected"))}
-        if own and w.get("ref") == own:
+        extra = w.get("extra") if isinstance(w.get("extra"), dict) else {}
+        folder = ws_folder(w)
+        entry = {"workspace": w["id"], "title": w.get("name"), "color": extra.get("color"),
+                 "description": extra.get("description"), "folder": tilde(folder) if folder else None,
+                 "pinned": bool(w.get("pinned")), "selected": bool(w.get("focused"))}
+        entry = {k: entry[k] for k in LIST_FIELDS}
+        if own and w["id"] == own:
             entry["this_session"] = True
         out.append(entry)
     return {"workspaces": out}
 
 
-def action(cfg, w, *extra):
-    cmux(cfg, ["workspace-action", *extra, "--workspace", w])
-
-
 def tool_select(cfg, args):
     w = workspace_arg(cfg, args)
-    cmux(cfg, ["select-workspace", "--workspace", w])
+    cmux(cfg, ["workspace", w, "focus"])
     return {"selected": w}
 
 
 def tool_window_list(cfg, args):
-    try:
-        data = json.loads(cmux(cfg, ["list-windows", "--json"]))
-    except ValueError:
-        raise Refused("cmux list-windows gave no JSON")
-    items = data if isinstance(data, list) else []
-    return {"windows": [{"window": w.get("id"), "index": w.get("index"), "workspaces": w.get("workspace_count"),
-                         "selected_workspace": w.get("selected_workspace_id")}
-                        for w in items if isinstance(w, dict)]}
-
-
-def tool_window_new(cfg, args):
-    out = cmux(cfg, ["new-window"])
-    m = re.search(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b", out)
-    return {"window": m.group(0) if m else None}
+    return {"windows": [{"window": w["id"], "workspaces": len(w.get("workspaces") or []),
+                         "selected_workspace": w.get("workspace"), "front": bool(w.get("key_window"))}
+                        for w in windows(cfg)]}
 
 
 def tool_move(cfg, args):
     w, index = workspace_arg(cfg, args), args.get("index")
     if args.get("window") is not None:
-        window = window_arg(args, required=True)
         if index is not None:
             raise Refused("give either index (a place in the sidebar) or window, not both")
-        cmux(cfg, ["move-workspace-to-window", "--workspace", w, "--window", window])
+        if args["window"] == "new":
+            cmux(cfg, ["workspace", "move-to-new-window", "--target", w])
+            return {"workspace": w, "window": "new"}
+        window = window_arg(args, required=True)
+        cmux(cfg, ["workspace", "move-to-window", "--target", w, "--window", window])
         return {"workspace": w, "window": window}
     if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= 999:
         raise Refused("index must be a number from 0 (the top of the sidebar) to 999")
-    if any(w in (x.get("ref"), x.get("id")) and x.get("pinned") for x in every_workspace(cfg)):
+    if any(x["id"] == w and x.get("pinned") for x in workspaces(cfg)):
         raise Refused(f"{w} is pinned: cmux keeps pinned workspaces at the top — unpin it first (cmux_pin)")
-    cmux(cfg, ["reorder-workspace", "--workspace", w, "--index", str(index)])
+    cmux(cfg, ["workspace", w, "move", "--index", str(index)])
     return {"workspace": w, "index": index}
 
 
 def tool_rename(cfg, args):
     w, title = workspace_arg(cfg, args), text_arg(args, "title", 100)
-    action(cfg, w, "--action", "rename", "--title", title)
+    cmux(cfg, ["workspace", w, "rename", title])
     return {"workspace": w, "title": title}
 
 
 def tool_color(cfg, args):
     w = workspace_arg(cfg, args)
     if args.get("color") in (None, "", "none"):
-        action(cfg, w, "--action", "clear-color")
+        cmux(cfg, ["workspace", w, "update", "--clear-color"])
         return {"workspace": w, "color": None}
     color = color_value(None, args["color"])
-    action(cfg, w, "--action", "set-color", "--color", color)
+    cmux(cfg, ["workspace", w, "update", "--color", color])
     return {"workspace": w, "color": color}
 
 
 def tool_describe(cfg, args):
     w, text = workspace_arg(cfg, args), text_arg(args, "description", 500, required=False)
     if text is None:
-        action(cfg, w, "--action", "clear-description")
+        cmux(cfg, ["workspace", w, "update", "--clear-description"])
     else:
-        action(cfg, w, "--action", "set-description", "--description", text)
+        cmux(cfg, ["workspace", w, "update", "--description", text])
     return {"workspace": w, "description": text}
 
 
@@ -580,7 +636,7 @@ def tool_pin(cfg, args):
     w = workspace_arg(cfg, args)
     if not isinstance(args.get("pinned"), bool):
         raise Refused("pinned must be true or false")
-    action(cfg, w, "--action", "pin" if args["pinned"] else "unpin")
+    cmux(cfg, ["workspace", w, "pin" if args["pinned"] else "unpin"])
     return {"workspace": w, "pinned": args["pinned"]}
 
 
@@ -594,7 +650,7 @@ def in_git_repo(path):
 
 
 def repo_folder(cfg, args):
-    """(own workspace ref, git repo folder): the session's own folder, or with
+    """(own workspace id, git repo folder): the session's own folder, or with
     repo a git repo inside it (a session may work in a folder of several repos)."""
     own, folder = own_folder(cfg)
     rel = args.get("repo")
@@ -612,22 +668,32 @@ def repo_folder(cfg, args):
     return own, path
 
 
+UNKNOWN_OWN = "this session's workspace is unknown: start the agent (or cbox) from a cmux terminal"
+
+
 def own_or_refuse(cfg):
-    own = own_workspace(every_workspace(cfg))
+    own = own_workspace(workspaces(cfg))
     if not own:
-        raise Refused("this session's workspace is unknown: start the agent (or cbox) from a cmux terminal")
+        raise Refused(UNKNOWN_OWN)
     return own
 
 
 def own_folder(cfg):
-    """(own workspace ref, its folder resolved): the folder the show tools and
-    cmux pr may work in."""
-    items = every_workspace(cfg)
+    """(own workspace id, its folder resolved): the folder the show tools work
+    in. The session's own terminal's folder when cmux names it, else the
+    workspace's first terminal's."""
+    items = workspaces(cfg)
     own = own_workspace(items)
     if not own:
-        raise Refused("this session's workspace is unknown: start the agent (or cbox) from a cmux terminal")
-    folder = next((w.get("current_directory") for w in items if w.get("ref") == own), None)
-    if not folder or not os.path.isdir(folder):
+        raise Refused(UNKNOWN_OWN)
+    folder = None
+    if TERMINAL_RE.match(os.environ.get("CMUX_TUI_TERMINAL_ID", "")):
+        try:
+            folder = cmuxj(cfg, ["terminal", own_terminal(), "show"]).get("cwd")
+        except (Refused, AttributeError):
+            folder = None
+    folder = folder or ws_folder(next(w for w in items if w["id"] == own))
+    if not isinstance(folder, str) or not os.path.isdir(folder):
         raise Refused("this session's workspace has no folder cmux knows of")
     return own, os.path.realpath(folder)
 
@@ -646,9 +712,9 @@ def tool_status(cfg, args):
     value = text_arg(args, "value", 100, required=False)
     own = own_or_refuse(cfg)
     if value is None:
-        cmux(cfg, ["clear-status", key, "--workspace", own])
+        cmux(cfg, ["workspace", own, "status", "clear", key])
     else:
-        cmux(cfg, ["set-status", key, value, "--workspace", own])
+        cmux(cfg, ["workspace", own, "status", "set", key, value])
     note_sidebar(own, lambda r: r["status"].pop(key, None) if value is None else r["status"].update({key: value}))
     return {"workspace": own, "key": key, "value": value}
 
@@ -658,12 +724,12 @@ def tool_progress(cfg, args):
     label = text_arg(args, "label", 100, required=False)
     own = own_or_refuse(cfg)
     if value is None:
-        cmux(cfg, ["clear-progress", "--workspace", own])
+        cmux(cfg, ["workspace", own, "progress", "clear"])
         note_sidebar(own, lambda r: r.update(progress=False))
         return {"workspace": own, "progress": None}
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
         raise Refused("value must be a number from 0 to 1, or null to clear")
-    cmux(cfg, ["set-progress", f"{float(value):.3f}", *(["--label", label] if label else []), "--workspace", own])
+    cmux(cfg, ["workspace", own, "progress", "set", f"{float(value):.3f}", *(["--label", label] if label else [])])
     note_sidebar(own, lambda r: r.update(progress=True))
     return {"workspace": own, "progress": value, "label": label}
 
@@ -686,8 +752,8 @@ def note_sidebar(own, change):
     """Applies change to this process's record of what it showed in own."""
     path = os.path.join(sidebar_dir(), f"{os.getpid()}.json")
     rec = read_json(path)
-    if not isinstance(rec, dict) or rec.get("workspace") != sidebar_target(own):
-        rec = {"workspace": sidebar_target(own), "status": {}, "progress": False, "todo": []}
+    if not isinstance(rec, dict) or rec.get("workspace") != own:
+        rec = {"workspace": own, "status": {}, "progress": False, "todo": []}
     change(rec)
     if not (rec["status"] or rec["progress"] or rec["todo"]):
         with_suppress(os.remove, path)
@@ -697,13 +763,6 @@ def note_sidebar(own, change):
     with open(tmp, "w") as f:
         json.dump(rec, f, indent=2, sort_keys=True)
     os.replace(tmp, path)
-
-
-def sidebar_target(own):
-    """The workspace's id when cmux gave one (it outlives a restart of cmux,
-    refs may not), else its ref."""
-    wid = os.environ.get("CMUX_WORKSPACE_ID", "")
-    return wid if UUID_RE.match(wid) else own
 
 
 def read_json(path):
@@ -721,6 +780,17 @@ def with_suppress(fn, *args):
         pass
 
 
+def first_row(data):
+    """cmux answers a workspace's status and checklist as a list of one row."""
+    row = data[0] if isinstance(data, list) and data else data
+    return row if isinstance(row, dict) else {}
+
+
+def checklist(cfg, ws):
+    items = first_row(cmuxj(cfg, ["workspace", ws, "checklist", "list"])).get("items")
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+
 def clear_sidebar(cfg, rec):
     """Clears what a record says a session showed; False when cmux refused any of it."""
     ws, ok = rec.get("workspace"), True
@@ -729,24 +799,25 @@ def clear_sidebar(cfg, rec):
     status = rec.get("status") if isinstance(rec.get("status"), dict) else {}
     if status:
         try:
-            shown = set(cmux(cfg, ["list-status", "--workspace", ws]).splitlines())
+            shown = {(e.get("key"), e.get("text")) for e in
+                     first_row(cmuxj(cfg, ["workspace", ws, "status", "list"])).get("entries") or []
+                     if isinstance(e, dict)}
         except Refused:
             shown, ok = set(), False
         for key, value in status.items():
-            if isinstance(key, str) and STATUS_KEY_RE.match(key) and f"{key}={value}" in shown:
-                ok = run_ok(cfg, ["clear-status", key, "--workspace", ws]) and ok
+            if isinstance(key, str) and STATUS_KEY_RE.match(key) and (key, value) in shown:
+                ok = run_ok(cfg, ["workspace", ws, "status", "clear", key]) and ok
     if rec.get("progress") is True:
-        ok = run_ok(cfg, ["clear-progress", "--workspace", ws]) and ok
+        ok = run_ok(cfg, ["workspace", ws, "progress", "clear"]) and ok
     texts = [t for t in rec.get("todo") or [] if isinstance(t, str)]
     if texts:
         try:
-            items = json.loads(cmux(cfg, ["todo", "list", "--workspace", ws, "--json", "--id-format", "both"])).get("items") or []
-        except (Refused, ValueError, AttributeError):
+            items = checklist(cfg, ws)
+        except Refused:
             items, ok = [], False
         for it in items:
-            if (isinstance(it, dict) and it.get("origin") == "agent" and it.get("text") in texts
-                    and isinstance(it.get("id"), str) and UUID_RE.match(it["id"])):
-                ok = run_ok(cfg, ["todo", "rm", "--workspace", ws, it["id"]]) and ok
+            if it.get("origin") == "agent" and it.get("text") in texts and CHECK_RE.match(str(it.get("id", ""))):
+                ok = run_ok(cfg, ["workspace", ws, "checklist", "remove", it["id"]]) and ok
     return ok
 
 
@@ -796,11 +867,12 @@ def end_sidebar(cfg):
 def tool_log(cfg, args):
     message = text_arg(args, "message", 500)
     own = own_or_refuse(cfg)
-    cmux(cfg, ["log", "--workspace", own, message])
+    cmux(cfg, ["workspace", own, "log", "append", message])
     return {"workspace": own, "logged": message}
 
 
 TODO_ACTIONS = ("add", "check", "uncheck", "start", "rm", "list")
+TODO_STATES = {"check": "done", "uncheck": "todo", "start": "in_progress"}
 
 
 def tool_todo(cfg, args):
@@ -812,12 +884,13 @@ def tool_todo(cfg, args):
     if act == "list":
         if args.get("text") is not None or args.get("item") is not None:
             raise Refused("list takes no text or item")
-        return {"workspace": own, "todo": cmux(cfg, ["todo", "list", "--workspace", own])}
+        return {"workspace": own, "todo": [{"item": n, "text": i.get("text"), "state": i.get("state")}
+                                           for n, i in enumerate(checklist(cfg, own), 1)]}
     if act == "add":
         text = text_arg(args, "text", 200)
         if args.get("item") is not None:
             raise Refused("add takes text, no item")
-        cmux(cfg, ["todo", "add", "--origin", "agent", "--workspace", own, "--", text])
+        cmux(cfg, ["workspace", own, "checklist", "add", text, "--origin", "agent"])
         note_sidebar(own, lambda r: r["todo"].append(text) if text not in r["todo"] else None)
         return {"workspace": own, "added": text}
     item = args.get("item")
@@ -825,50 +898,29 @@ def tool_todo(cfg, args):
         raise Refused("item must be the item's number from 1 to 50, as cmux_todo list shows it")
     if args.get("text") is not None:
         raise Refused(f"{act} takes an item, no text")
-    cmux(cfg, ["todo", act, "--workspace", own, str(item)])
+    items = checklist(cfg, own)
+    if item > len(items) or not CHECK_RE.match(str(items[item - 1].get("id", ""))):
+        raise Refused(f"there is no item {item}: the checklist has {len(items)} (see cmux_todo list)")
+    cid = items[item - 1]["id"]
+    if act == "rm":
+        cmux(cfg, ["workspace", own, "checklist", "remove", cid])
+    else:
+        cmux(cfg, ["workspace", own, "checklist", "update", cid, "--state", TODO_STATES[act]])
     return {"workspace": own, act: item}
 
 
-def tool_pr(cfg, args):
-    """Links a pull request of the session's own repo in its sidebar entry. cmux
-    looks it up with the user's gh, in the own workspace's folder, so only that
-    repo's PRs (or its fork parent's) can be linked."""
-    number = args.get("number")
-    if number is None:
-        own = own_or_refuse(cfg)
-        cmux(cfg, ["pr", "clear", "--workspace", own])
-        return {"workspace": own, "pr": None}
-    if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 10**9:
-        raise Refused("number must be the pull request's number, or null to clear")
-    own, folder = repo_folder(cfg, args)
-    cmux(cfg, ["pr", str(number), "--workspace", own], cwd=folder)
-    return {"workspace": own, "pr": number}
-
-
 def tool_flash(cfg, args):
-    """Flashes this session's own tab, or a pane it opened, to draw the user's eye."""
-    if args.get("pane") is None:
-        ref, ws = own_surface(), own_or_refuse(cfg)
-    else:
-        ref, rec = owned_pane(cfg, args)
-        ws = rec["workspace"]
-    cmux(cfg, ["trigger-flash", "--workspace", ws, "--surface", ref])
-    return {"flashed": ref}
+    """Flashes this session's own pane, or a pane it opened, to draw the user's eye."""
+    pane = own_place(cfg)["pane"] if args.get("pane") is None else owned_pane(cfg, args)[0]
+    cmux(cfg, ["pane", "flash-focused", "--target", pane])
+    return {"flashed": pane}
 
 
-def tool_usage(cfg, args):
-    """CPU and memory of this session's own workspace, without process lists."""
-    own = own_or_refuse(cfg)
-    return {"workspace": own, "usage": cmux(cfg, ["top", "--workspace", own])}
-
-
-# cmux help <topic> prints one task group; cmux --help the whole CLI. Both
-# only print: cmux answers them before it connects (checked in the cmux source,
-# CLI/cmux.swift and CLI/CMUXCLI+TaskHelp.swift, 2026-12-04). Never
-# cmux <command> --help: for some commands cmux passes --help on to the
-# program it starts.
-HELP_TOPICS = ("start", "agents", "navigate", "inspect", "customize", "automation", "browser", "remote",
-               "diagnostics")
+# cmux help <scope> prints one scope's commands, cmux --help the whole CLI;
+# both only print. Never cmux <command> --help: some commands pass --help on to
+# the program they start.
+HELP_TOPICS = ("workspace", "screen", "pane", "tab", "terminal", "status", "notification", "attention", "agent",
+               "agents", "browser", "git", "customize", "shorthands")
 HELP_NOTE = ("This is cmux's own CLI help, for reference. This session cannot run these commands: it can "
              "use only the cmux_* tools it has, and the user decides which (csafe setup).")
 
@@ -882,23 +934,23 @@ def tool_help(cfg, args):
     return {"help": cmux(cfg, ["help", topic] if topic else ["--help"]), "note": HELP_NOTE}
 
 
-DIFF_SOURCES = ("unstaged", "staged", "branch")
-GIT_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./^~@{}-]{0,199}$")
 MARKDOWN_EXTS = (".md", ".markdown")
 
 
 def tool_show(cfg, args):
-    """Shows the user a markdown file or a git diff from this session's own
-    folder in a viewer next to its pane. cmux reads the file; the agent gets
-    back only where the viewer opened."""
-    path, source = args.get("file"), args.get("diff")
-    if (path is None) == (source is None):
-        raise Refused("give either file (a markdown file in this session's folder) or diff (unstaged, staged or branch)")
+    """Shows the user a markdown file, or the diff viewer, from this session's
+    own folder next to its pane. cmux reads the file; the agent gets back only
+    that the viewer opened."""
+    path, diff = args.get("file"), args.get("diff")
+    if diff is not None and diff is not True:
+        raise Refused("diff must be true (the diff viewer of this session's repo)")
+    if (path is None) == (diff is None):
+        raise Refused("give either file (a markdown file in this session's folder) or diff = true")
     if path is not None and args.get("repo") is not None:
         raise Refused("repo is for diff; give file as a path from this session's folder, e.g. my-app/README.md")
     own, folder = own_folder(cfg) if path is not None else repo_folder(cfg, args)
     try:
-        near = ["--surface", own_surface()]
+        near = ["--target", own_place(cfg)["pane"]]
     except Refused:
         near = []
     if path is not None:
@@ -909,61 +961,52 @@ def tool_show(cfg, args):
             raise Refused("file must be inside this session's folder (links out of it count as outside)")
         if not full.lower().endswith(MARKDOWN_EXTS) or not os.path.isfile(full):
             raise Refused("file must be an existing markdown file (.md or .markdown) in this session's folder")
-        cmux(cfg, ["markdown", "open", full, "--workspace", own, *near, "--direction", "right"])
+        cmux(cfg, ["browser", "open-markdown-file", *near, "--path", full])
         return {"shown": os.path.relpath(full, folder)}
-    if source not in DIFF_SOURCES:
-        raise Refused(f"diff must be one of: {', '.join(DIFF_SOURCES)}")
-    base, title = args.get("base"), text_arg(args, "title", 100, required=False)
-    if base is not None and (source != "branch" or not isinstance(base, str) or not GIT_REF_RE.match(base)
-                             or ".." in base):
-        raise Refused("base is a branch or commit, e.g. main, and only for diff = branch")
-    cmux(cfg, ["diff", "--source", source, "--cwd", folder, "--workspace", own, *near, "--no-focus",
-               *(["--base", base] if base else []), *(["--title", title] if title else [])])
-    return {"shown": f"{source} diff", "base": base}
+    cmux(cfg, ["browser", "open-diff-viewer", *near, "--path", folder])
+    return {"shown": "diff", "repo": tilde(folder)}
 
 
 def tool_comments(cfg, args):
     """The review comments the user left in cmux's diff viewer for this session's repo."""
-    every = args.get("all", False)
-    if not isinstance(every, bool):
-        raise Refused("all must be true or false")
     own, folder = repo_folder(cfg, args)
-    return {"comments": cmux(cfg, ["comments", "list", "--repo", folder, *(["--all"] if every else [])])}
+    data = cmuxj(cfg, ["git", "comments", "list", "--root", folder])
+    return {"comments": data.get("comments", []) if isinstance(data, dict) else []}
 
 
 def tool_tab_rename(cfg, args):
     """Renames this session's own tab, or (pane given) the tab of a pane it opened."""
     title = text_arg(args, "title", 60)
     if args.get("pane") is None:
-        ref, ws = own_surface(), own_or_refuse(cfg)
+        tab, pane = own_place(cfg)["tab"], None
     else:
-        ref, rec = owned_pane(cfg, args)
-        ws = rec["workspace"]
-    cmux(cfg, ["rename-tab", "--workspace", ws, "--surface", ref, title])
-    if args.get("pane") is not None:
+        pane, rec = owned_pane(cfg, args)
+        tab = rec["tab"]
+    cmux(cfg, ["tab", tab, "rename", title])
+    if pane:
         with Lock():
             panes = load_panes()
-            if ref in panes:
-                panes[ref]["label"] = title
+            if pane in panes:
+                panes[pane]["label"] = title
                 save_panes(panes)
-    return {"tab": ref, "title": title}
+    return {"tab": tab, "title": title}
 
 
 def tool_close(cfg, args):
     w = workspace_arg(cfg, args)
-    items = every_workspace(cfg)
-    if w in (own_workspace(items), next((x.get("id") for x in items if x.get("ref") == own_workspace(items)), None)):
+    if w == own_workspace(workspaces(cfg)):
         raise Refused("this is the session's own workspace: closing it would end this session")
-    cmux(cfg, ["close-workspace", "--workspace", w])
+    cmux(cfg, ["workspace", w, "close"])
     return {"closed": w}
 
 
-# --- panes (opt-in: allow = panes) ----------------------------------------------
+# --- panes (opt-in: allow = helpers) ---------------------------------------------
 #
-# A pane belongs to the session that opened it (cmux's CMUX_SURFACE_ID of that
-# session, which cbox's relay passes per session). Only its owner may type into,
-# read or close it; the record lives in a state file, so a restarted session in
-# the same terminal finds its panes again. Limits count panes that still exist.
+# A pane belongs to the session that opened it (its own terminal, cmux's
+# CMUX_TUI_TERMINAL_ID, which cbox's relay passes per session). Only its owner
+# may type into, read or close it; the record lives in a state file, so a
+# restarted session in the same terminal finds its panes again. Limits count
+# panes that still exist.
 
 def state_path():
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
@@ -971,12 +1014,14 @@ def state_path():
 
 
 def load_panes():
+    """The pane records by pane id; records of cmux before 2.0 (surface:N) are dropped."""
     try:
         with open(state_path()) as f:
             data = json.load(f)
     except (OSError, ValueError):
         return {}
-    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+    return {k: v for k, v in data.items() if PANE_RE.match(k) and isinstance(v, dict)
+            and TERMINAL_RE.match(str(v.get("terminal", "")))} if isinstance(data, dict) else {}
 
 
 def save_panes(panes):
@@ -988,17 +1033,9 @@ def save_panes(panes):
     os.replace(tmp, path)
 
 
-def own_surface():
-    """The calling session's own pane (cmux sets CMUX_SURFACE_ID), or Refused."""
-    surface = os.environ.get("CMUX_SURFACE_ID", "")
-    if not SURFACE_RE.match(surface):
-        raise Refused("this session's pane is unknown: start the agent (or cbox) from a cmux terminal")
-    return surface
-
-
-def alive(cfg, ref, rec):
+def alive(cfg, pane):
     try:
-        cmux(cfg, ["read-screen", "--workspace", rec["workspace"], "--surface", ref, "--lines", "1"])
+        cmux(cfg, ["pane", pane, "show"])
         return True
     except Refused:
         return False
@@ -1006,21 +1043,21 @@ def alive(cfg, ref, rec):
 
 def prune(cfg, panes):
     """Drops records of panes that are gone (their command ended or someone closed them)."""
-    gone = [ref for ref, rec in panes.items() if not alive(cfg, ref, rec)]
-    for ref in gone:
-        del panes[ref]
+    gone = [p for p in panes if not alive(cfg, p)]
+    for p in gone:
+        del panes[p]
     return bool(gone)
 
 
-def owned_pane(cfg, args):
-    ref = args.get("pane")
-    if not isinstance(ref, str) or not SURFACE_RE.match(ref):
-        raise Refused("pane must be a ref like surface:12, from cmux_pane_open or cmux_pane_list")
-    surface = own_surface()
-    rec = load_panes().get(ref)
-    if not rec or rec.get("owner") != surface:
-        raise Refused(f"{ref} is not a pane this session opened (see cmux_pane_list)")
-    return ref, rec
+def owned_pane(cfg, args, key="pane"):
+    pane = args.get(key)
+    if not isinstance(pane, str) or not PANE_RE.match(pane):
+        raise Refused(f"{key} must be a pane id like pane_0123…, from cmux_pane_open or cmux_pane_list")
+    owner = own_terminal()
+    rec = load_panes().get(pane)
+    if not rec or rec.get("owner") != owner:
+        raise Refused(f"{pane} is not a pane this session opened (see cmux_pane_list)")
+    return pane, rec
 
 
 def tool_pane_open(cfg, args):
@@ -1028,7 +1065,8 @@ def tool_pane_open(cfg, args):
     if not isinstance(name, str) or name not in cfg["commands"]:
         raise Refused(f"command must be one of: {', '.join(sorted(cfg['commands']))} (the user's [commands])")
     label = text_arg(args, "label", 60, required=False)
-    surface, own = own_surface(), own_or_refuse(cfg)
+    place, own = own_place(cfg), own_or_refuse(cfg)
+    owner = place["terminal"]
     with Lock():
         panes = load_panes()
         if prune(cfg, panes):
@@ -1040,249 +1078,212 @@ def tool_pane_open(cfg, args):
         # COLUMN_PANES, then a second one; each new pane splits the tallest pane of
         # its column (the oldest on a tie). An empty column opens right of the lead.
         cols = {1: [], 2: []}
-        for ref, rec in panes.items():
-            if rec.get("owner") == surface:
-                cols[2 if rec.get("column") == 2 else 1].append((ref, rec))
+        for pane, rec in panes.items():
+            if rec.get("owner") == owner:
+                cols[2 if rec.get("column") == 2 else 1].append((pane, rec))
         column = 1 if len(cols[1]) < COLUMN_PANES else 2
         if cols[column]:
-            ref, base = min(cols[column], key=lambda p: p[1].get("splits", 0))
+            base_pane, base = min(cols[column], key=lambda p: p[1].get("splits", 0))
             base["splits"] = base.get("splits", 0) + 1
-            where, splits = ["down", "--workspace", own, "--surface", ref], base["splits"]
+            where, splits = ["pane", base_pane, "split", "--down"], base["splits"]
         else:
-            where, splits = ["right", "--workspace", own, "--surface", surface], 0
+            where, splits = ["pane", place["pane"], "split", "--right"], 0
         # The command comes from the user's settings only. exec: the pane closes when it ends.
-        out = cmux(cfg, ["new-split", *where, "--command", f"exec {cfg['commands'][name]} || exit"])
-        m = re.search(r"\bsurface:\d+\b", out)
-        if not m:
-            raise Refused(f"cmux new-split gave no pane: {out[-300:] or 'no output'}")
-        panes[m.group(0)] = {"owner": surface, "workspace": own, "command": name, "label": label,
-                             "column": column, "splits": splits}
+        data = cmuxj(cfg, [*where, "--shell", f"exec {cfg['commands'][name]} || exit"])
+        ids = {k: data.get(k) if isinstance(data, dict) else None for k in ("pane_id", "terminal_id", "tab_id")}
+        if not (PANE_RE.match(str(ids["pane_id"])) and TERMINAL_RE.match(str(ids["terminal_id"]))
+                and TAB_RE.match(str(ids["tab_id"]))):
+            raise Refused("cmux pane split gave no pane, tab and terminal id")
+        pane = ids["pane_id"]
+        panes[pane] = {"owner": owner, "workspace": own, "screen": place["screen"], "terminal": ids["terminal_id"],
+                       "tab": ids["tab_id"], "command": name, "label": label, "column": column, "splits": splits}
         save_panes(panes)
-        mine = {ref: rec.get("column", 1) for ref, rec in panes.items() if rec.get("owner") == surface}
+        mine = {p: rec.get("column", 1) for p, rec in panes.items() if rec.get("owner") == owner}
     if label:
         try:
-            cmux(cfg, ["rename-tab", "--workspace", own, "--surface", m.group(0), label])
+            cmux(cfg, ["tab", ids["tab_id"], "rename", label])
         except Refused:
             pass  # the label is a nicety
-    fit_layout(cfg, own, surface, mine)
-    return {"pane": m.group(0), "command": name, "label": label}
+    fit_layout(cfg, place, mine)
+    return {"pane": pane, "command": name, "label": label}
 
 
-def fit_layout(cfg, own, surface, mine):
-    """Sizes the columns: with one column of panes, the session's own pane gets at
-    least lead_width percent of the window; with two, it and the column next to it
-    get a third each. mine maps the session's panes to their column. cmux reports
-    widths and resizes in points. A nicety: any problem leaves the layout as it is."""
-    two = len(set(mine.values())) > 1
+def leaf_panes(node):
+    """The pane ids under a node of cmux's layout tree."""
+    if not isinstance(node, dict):
+        return []
+    if node.get("kind") == "leaf":
+        return [node.get("pane_id")]
+    return leaf_panes(node.get("first")) + leaf_panes(node.get("second"))
 
-    def layout():
-        data = json.loads(cmux(cfg, ["list-panes", "--workspace", own, "--json"]))
-        return float(data["container_frame"]["width"]), data["panes"]
 
-    def fit(p, items, target, shrink):
-        delta = int(target - float(p["pixel_frame"]["width"]))
-        if abs(delta) < float(p.get("cell_width_points") or 8) or (delta < 0 and not shrink):
-            return  # within a column of the target, or wider than asked
-        move_border(cfg, own, items, p, "width", "high", delta > 0, abs(delta))
+def splits_above(root, pane):
+    """The splits from the root down to the leaf of pane: [(split, side)], side
+    "first" (left or top) or "second"."""
+    path, node = [], root
+    while isinstance(node, dict) and node.get("kind") == "split":
+        side = "first" if pane in leaf_panes(node.get("first")) else "second"
+        if pane not in leaf_panes(node.get(side)):
+            return []
+        path.append((node, side))
+        node = node[side]
+    return path if isinstance(node, dict) and node.get("pane_id") == pane else []
 
+
+def layout(cfg, screen):
+    root = cmuxj(cfg, ["screen", screen, "layout", "export"]).get("root")
+    if not isinstance(root, dict):
+        raise Refused("cmux screen layout export gave no layout")
+    return root
+
+
+def set_ratio(cfg, pane, split, ratio):
+    cmux(cfg, ["pane", pane, "split", "ratio", "set", "--split", split["split_id"], "--ratio", f"{ratio:.3f}"])
+
+
+def fit_layout(cfg, place, mine):
+    """Sizes the columns: with one column of panes, the session's own pane gets
+    lead_width percent of the window; with two, it and each column get a third.
+    Only splits with the session's own pane on the left and its panes on the
+    right change. A nicety: any problem leaves the layout as it is."""
     try:
-        total, items = layout()
-        lead = next(p for p in items if surface in pane_surfaces(p))
-        fit(lead, items, total / 3 if two else total * cfg["lead_width"] / 100, shrink=two)
-        if two:  # the column right next to the lead
-            total, items = layout()
-            near = min((p for p in items if set(pane_surfaces(p)) & set(mine)),
-                       key=lambda p: float(p["pixel_frame"]["x"]))
-            fit(near, items, total / 3, shrink=True)
-    except (Refused, ValueError, KeyError, TypeError, StopIteration):
+        own = place["pane"]
+        ours = set(mine) | {own}
+        left = [s for s, side in splits_above(layout(cfg, place["screen"]), own)
+                if side == "first" and s.get("direction") == "horizontal" and SPLIT_RE.match(str(s.get("split_id")))
+                and set(leaf_panes(s.get("second"))) <= ours]
+        if len(set(mine.values())) > 1 and len(left) >= 2:  # outer: own | col 2 || col 1
+            set_ratio(cfg, own, left[-1], 0.5)
+            set_ratio(cfg, own, left[-2], 2 / 3)
+        elif left:
+            set_ratio(cfg, own, left[-1], cfg["lead_width"] / 100)
+    except (Refused, KeyError, TypeError, ValueError, AttributeError):
         pass
 
 
 def tool_pane_list(cfg, args):
-    surface = own_surface()
+    owner = own_terminal()
     with Lock():
         panes = load_panes()
         if prune(cfg, panes):
             save_panes(panes)
-    mine = [{"pane": ref, "command": rec.get("command"), "label": rec.get("label")}
-            for ref, rec in sorted(panes.items()) if rec.get("owner") == surface]
+    mine = [{"pane": p, "command": rec.get("command"), "label": rec.get("label")}
+            for p, rec in sorted(panes.items()) if rec.get("owner") == owner]
     return {"panes": mine, "commands": sorted(cfg["commands"]), "open": len(panes), "max_panes": cfg["max_panes"]}
 
 
 def tool_pane_send(cfg, args):
-    ref, rec = owned_pane(cfg, args)
+    pane, rec = owned_pane(cfg, args)
     text = text_arg(args, "text", 4000)
-    # cmux send types the two characters \n and \r as Enter and \t as Tab, with
-    # no way to escape them: refuse rather than press keys the agent did not ask for.
-    if any(e in text for e in ("\\n", "\\r", "\\t")):
-        raise Refused("text must not contain \\n, \\r or \\t: cmux types them as Enter or Tab "
-                      "— send one line, and press keys with cmux_pane_key")
-    enter = args.get("enter", True)
-    if not isinstance(enter, bool):
-        raise Refused("enter must be true or false")
-    cmux(cfg, ["send", "--workspace", rec["workspace"], "--surface", ref, text])
-    if enter:
-        cmux(cfg, ["send-key", "--workspace", rec["workspace"], "--surface", ref, "enter"])
-    return {"pane": ref, "sent": True, "enter": enter}
+    # send pastes the line and presses Enter; without --force cmux refuses to type
+    # into an agent that waits on a dialog.
+    cmux(cfg, ["terminal", rec["terminal"], "send", "--text", text, "--wait", "none"])
+    return {"pane": pane, "sent": True}
 
 
 def tool_pane_key(cfg, args):
-    ref, rec = owned_pane(cfg, args)
+    pane, rec = owned_pane(cfg, args)
     key = args.get("key")
     if key not in KEYS:
         raise Refused(f"key must be one of: {', '.join(KEYS)}")
-    cmux(cfg, ["send-key", "--workspace", rec["workspace"], "--surface", ref, KEYS[key]])
-    return {"pane": ref, "key": key}
+    cmux(cfg, ["terminal", rec["terminal"], "keys", KEYS[key]])
+    return {"pane": pane, "key": key}
 
 
-def tool_pane_read(cfg, args):
-    ref, rec = owned_pane(cfg, args)
+def lines_arg(args):
     lines = args.get("lines", 50)
     if isinstance(lines, bool) or not isinstance(lines, int) or not 1 <= lines <= READ_LINES_MAX:
         raise Refused(f"lines must be a number from 1 to {READ_LINES_MAX}")
-    return {"pane": ref, "screen": cmux(cfg, ["read-screen", "--workspace", rec["workspace"], "--surface", ref,
-                                              "--lines", str(lines)])}
+    return lines
 
 
-def pane_surfaces(p):
-    return (p.get("surface_refs") or []) + (p.get("surface_ids") or [])
-
-
-def list_panes(cfg, ws):
-    try:
-        items = json.loads(cmux(cfg, ["list-panes", "--workspace", ws, "--json"]))["panes"]
-    except (ValueError, KeyError, TypeError):
-        raise Refused("cmux list-panes gave no pane list")
-    return [p for p in items if isinstance(p, dict) and isinstance(p.get("ref"), str) and PANE_RE.match(p["ref"])]
-
-
-def cmux_pane_of(items, ref):
-    """cmux's pane (pane:N) that holds the surface ref: focus-pane and resize-pane
-    take panes, the pane tools hand out surfaces."""
-    pane = next((p for p in items if ref in pane_surfaces(p)), None)
-    if not pane:
-        raise Refused(f"cmux list-panes does not show {ref}: is it still open? (see cmux_pane_list)")
-    return pane
-
-
-def box(p, axis):
-    """(start, size, cross start, cross size) of a pane along axis, in points; the
-    cross values are None when cmux leaves them out."""
-    f = p.get("pixel_frame") or {}
-    a, b, c, d = ("x", "width", "y", "height") if axis == "width" else ("y", "height", "x", "width")
-    c0, c1 = f.get(c), f.get(d)
-    return float(f[a]), float(f[b]), (None if c0 is None else float(c0)), (None if c1 is None else float(c1))
-
-
-def move_border(cfg, ws, items, p, axis, side, grow, amount, allowed=None):
-    """Moves the border of pane p on side ("low" = left/top, "high" = right/bottom)
-    by amount points so that p grows or shrinks. cmux only grows the pane it
-    names (resize-pane -L/-U on a pane right of or below a divider, -R/-D on one
-    left of or above it), so to shrink p this grows the pane across that border.
-    allowed: the surfaces every pane along that border must hold one of (they all
-    change size), or None for any."""
-    back, fwd = ("-L", "-R") if axis == "width" else ("-U", "-D")
-    start, size, c0, c1 = box(p, axis)
-    edge = start if side == "low" else start + size
-    framed = [q for q in items if q.get("pixel_frame") and q is not p]
-    along = [q for q in framed if min(abs(box(q, axis)[0] - edge), abs(sum(box(q, axis)[:2]) - edge)) <= BORDER_SLACK]
-    if allowed is not None and any(not set(pane_surfaces(q)) & set(allowed) for q in along):
-        raise Refused("a pane along that border is not this session's: its size can't change")
-    if grow:
-        target, flag = p, (back if side == "low" else fwd)
-    else:
-        def across(q):
-            qs, qn, q0, q1 = box(q, axis)
-            near = abs((qs + qn if side == "low" else qs) - edge) <= BORDER_SLACK
-            return near and (c0 is None or q0 is None or min(c0 + c1, q0 + q1) - max(c0, q0) > 0)
-
-        target = next((q for q in framed if across(q)), None)
-        if not target:
-            raise Refused("there is no pane on that side to give the space to")
-        flag = fwd if side == "low" else back
-    cmux(cfg, ["resize-pane", "--workspace", ws, "--pane", target["ref"], flag, "--amount", str(amount)])
+def tool_pane_read(cfg, args):
+    pane, rec = owned_pane(cfg, args)
+    lines = lines_arg(args)
+    return {"pane": pane, "screen": cmux(cfg, ["terminal", rec["terminal"], "screen", "read", "--lines", str(lines)])}
 
 
 def tool_pane_focus(cfg, args):
-    ref, rec = owned_pane(cfg, args)
-    pane = cmux_pane_of(list_panes(cfg, rec["workspace"]), ref)
-    cmux(cfg, ["focus-pane", "--workspace", rec["workspace"], "--pane", pane["ref"]])
-    return {"pane": ref, "focused": True}
+    pane, rec = owned_pane(cfg, args)
+    cmux(cfg, ["pane", pane, "focus"])
+    return {"pane": pane, "focused": True}
 
 
 def tool_pane_resize(cfg, args):
-    ref, rec = owned_pane(cfg, args)
-    size, amount = args.get("size"), args.get("amount", 100)
+    """Moves the divider next to the pane: the nearest split in that direction
+    whose panes are all this session's (its own and those it opened)."""
+    pane, rec = owned_pane(cfg, args)
+    size, amount = args.get("size"), args.get("amount", 10)
     if size not in SIZES:
         raise Refused(f"size must be one of: {', '.join(SIZES)}")
     if isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= RESIZE_MAX:
-        raise Refused(f"amount must be a number of points from 1 to {RESIZE_MAX}")
-    axis, grow = SIZES[size]
-    ws = rec["workspace"]
-    items = list_panes(cfg, ws)
-    pane = cmux_pane_of(items, ref)
-    framed = [q for q in items if q.get("pixel_frame")]
-    if not pane.get("pixel_frame") or not framed:
-        raise Refused("cmux list-panes gave no pane sizes")
-    start, length, _, _ = box(pane, axis)
-    low = start - min(box(q, axis)[0] for q in framed) > BORDER_SLACK
-    high = max(sum(box(q, axis)[:2]) for q in framed) - (start + length) > BORDER_SLACK
-    if not (low or high):
-        raise Refused(f"the pane fills the window's {axis}: there is no border to move")
-    # This session's panes and its own may give or take the space; nobody else's.
-    mine = [r for r, x in load_panes().items() if x.get("owner") == rec.get("owner")] + [rec.get("owner")]
-    move_border(cfg, ws, items, pane, axis, "low" if low else "high", grow, amount, allowed=mine)
+        raise Refused(f"amount must be a number of percent from 1 to {RESIZE_MAX}")
+    direction, grow = SIZES[size]
+    if not SCREEN_RE.match(str(rec.get("screen"))):
+        raise Refused("this pane's screen is unknown: close it and open it again")
+    ours = {p for p, r in load_panes().items() if r.get("owner") == rec["owner"]}
     try:
-        now = round(box(cmux_pane_of(list_panes(cfg, ws), ref), axis)[1])
-    except (Refused, KeyError, TypeError, ValueError):
-        now = None
-    return {"pane": ref, "size": size, "amount": amount, axis: now}
+        ours.add(own_place(cfg)["pane"])
+    except Refused:
+        pass
+    path = [(s, side) for s, side in splits_above(layout(cfg, rec["screen"]), pane)
+            if s.get("direction") == direction and SPLIT_RE.match(str(s.get("split_id")))]
+    if not path:
+        raise Refused(f"the pane fills the window's {'width' if direction == 'horizontal' else 'height'}: "
+                      "there is no divider to move")
+    split, side = path[-1]
+    if not set(leaf_panes(split)) <= ours:
+        raise Refused("a pane across that divider is not this session's: its size can't change")
+    step = amount / 100 if (side == "first") == grow else -amount / 100
+    ratio = min(max(float(split.get("ratio", 0.5)) + step, SPLIT_LIMITS[0]), SPLIT_LIMITS[1])
+    set_ratio(cfg, pane, split, ratio)
+    share = ratio if side == "first" else 1 - ratio
+    return {"pane": pane, "size": size, "share": round(share * 100)}
 
 
 def tool_pane_swap(cfg, args):
     """Swaps two panes this session opened."""
-    ref, rec = owned_pane(cfg, args)
-    other, orec = owned_pane(cfg, {"pane": args.get("with")})
-    if other == ref or orec["workspace"] != rec["workspace"]:
+    pane, rec = owned_pane(cfg, args)
+    other, orec = owned_pane(cfg, args, key="with")
+    if other == pane or orec["workspace"] != rec["workspace"] or orec.get("screen") != rec.get("screen"):
         raise Refused("with must be another pane this session opened, in the same workspace")
-    items = list_panes(cfg, rec["workspace"])
-    a, b = cmux_pane_of(items, ref), cmux_pane_of(items, other)
-    cmux(cfg, ["swap-pane", "--workspace", rec["workspace"], "--pane", a["ref"], "--target-pane", b["ref"],
-               "--focus", "false"])
-    return {"swapped": [ref, other]}
+    cmux(cfg, ["pane", pane, "swap", "--other-workspace", rec["workspace"], "--other-screen", rec["screen"],
+               "--other-pane", other])
+    return {"swapped": [pane, other]}
 
 
 def tool_pane_close(cfg, args):
-    ref, rec = owned_pane(cfg, args)
+    pane, rec = owned_pane(cfg, args)
     with Lock():
         try:
-            cmux(cfg, ["close-surface", "--workspace", rec["workspace"], "--surface", ref, "--force"])
+            cmux(cfg, ["pane", pane, "close"])
         except Refused:
-            if alive(cfg, ref, rec):
+            if alive(cfg, pane):
                 raise
+        # A closed pane leaves its terminal running without a tab: end it too.
+        run_ok(cfg, ["terminal", rec["terminal"], "close"])
         panes = load_panes()
-        panes.pop(ref, None)
+        panes.pop(pane, None)
         save_panes(panes)
-    return {"closed": ref}
+    return {"closed": pane}
 
 
 # --- the riskier permissions: terminals, messages, web, history, programs ---------
 
 def tool_screen_read(cfg, args):
     """allow = terminals: the last lines of any terminal in a workspace."""
-    w = workspace_arg(cfg, args)
-    lines = args.get("lines", 50)
-    if isinstance(lines, bool) or not isinstance(lines, int) or not 1 <= lines <= READ_LINES_MAX:
-        raise Refused(f"lines must be a number from 1 to {READ_LINES_MAX}")
-    ref = args.get("surface")
-    if ref is not None:
-        if not isinstance(ref, str) or not SURFACE_RE.match(ref):
-            raise Refused("surface must be a ref like surface:12, from cmux_screen_read without surface")
-        refs = [ref]
+    w, lines = workspace_arg(cfg, args), lines_arg(args)
+    term = args.get("terminal")
+    if term is not None:
+        if not isinstance(term, str) or not TERMINAL_RE.match(term):
+            raise Refused("terminal must be an id like term_0123…, from cmux_screen_read without terminal")
+        terms = [term]
     else:
-        refs = [r for p in list_panes(cfg, w) for r in (p.get("surface_refs") or []) if SURFACE_RE.match(r)]
-    return {"workspace": w, "screens": {r: cmux(cfg, ["read-screen", "--workspace", w, "--surface", r,
-                                                      "--lines", str(lines)]) for r in refs}}
+        items = cmuxj(cfg, ["terminal", "list", "--workspace", w])
+        terms = [t["id"] for t in items if isinstance(t, dict) and TERMINAL_RE.match(str(t.get("id", "")))] \
+            if isinstance(items, list) else []
+    return {"workspace": w, "screens": {t: cmux(cfg, ["terminal", t, "screen", "read", "--lines", str(lines)])
+                                        for t in terms}}
 
 
 def tool_screenshot(cfg, args):
@@ -1290,79 +1291,110 @@ def tool_screenshot(cfg, args):
     folder = tempfile.mkdtemp(prefix="cmux-safe-mcp-")
     path = os.path.join(folder, "shot.png")
     try:
-        cmux(cfg, ["shot", "--format", "png", "--max-width", "1600", "--out", path])
+        cmux(cfg, ["window", "screenshot", "--out", path])
         with open(path, "rb") as f:
             data = f.read()
     except OSError:
-        raise Refused("cmux shot wrote no picture")
+        raise Refused("cmux window screenshot wrote no picture")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     return {"_image": ("image/png", base64.b64encode(data).decode())}
 
 
+AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
+
+def agents_in(cfg, ws):
+    """The coding agents running in a workspace: name, terminal, harness, status.
+    Never their last replies."""
+    items = cmuxj(cfg, ["terminal", "list", "--agents"])
+    return [{"agent": a.get("name"), "terminal": a.get("terminal"), "harness": a.get("harness"),
+             "status": a.get("status")}
+            for a in (items if isinstance(items, list) else [])
+            if isinstance(a, dict) and a.get("workspace_id") == ws and TERMINAL_RE.match(str(a.get("terminal", "")))]
+
+
 def tool_agent_message(cfg, args):
     """allow = messages: queues a message for the agent in another workspace."""
     w, text = workspace_arg(cfg, args), text_arg(args, "text", 4000)
-    items = every_workspace(cfg)
+    want = args.get("agent")
+    if want is not None and (not isinstance(want, str) or not (AGENT_NAME_RE.match(want) or TERMINAL_RE.match(want))):
+        raise Refused("agent must be an agent's name or terminal id, as the refusal without agent lists them")
+    found = agents_in(cfg, w)
+    if want is not None:
+        found = [a for a in found if want in (a["agent"], a["terminal"])]
+    if not found:
+        raise Refused(f"no {'such ' if want else ''}agent runs in {w}")
+    if len(found) > 1:
+        raise Refused("several agents run there — give agent, one of: " + ", ".join(
+            f"{a['agent'] or a['terminal']} ({a['harness']})" for a in found))
+    items = workspaces(cfg)
     own = own_workspace(items)
-    sender = next((x.get("title") for x in items if own and x.get("ref") == own), None)
+    sender = next((x.get("name") for x in items if own and x["id"] == own), None)
     sender = sender if isinstance(sender, str) and sender and not sender.startswith("-") else "cmux-safe-mcp"
-    return {"sent": cmux(cfg, ["agent", "message", w, "--from", sender[:60], "--", text])}
+    target = found[0]["agent"] or found[0]["terminal"]
+    return {"sent": cmux(cfg, ["agent", "message", target, "--from", sender[:60], "--", text]), "to": target}
 
 
 def tool_agent_inbox(cfg, args):
     """allow = messages: the messages other agents sent to this session."""
-    mark = args.get("mark_read", False)
-    if not isinstance(mark, bool):
+    ack = args.get("mark_read", False)
+    if not isinstance(ack, bool):
         raise Refused("mark_read must be true or false")
-    return {"inbox": cmux(cfg, ["agent", "inbox", "--surface", own_surface(), *(["--mark-read"] if mark else [])])}
+    return {"inbox": cmux(cfg, ["agent", "inbox", own_terminal(), *(["--ack"] if ack else [])])}
 
 
 URL_RE = re.compile(r"^https?://[^\s\x00-\x1f\x7f]{1,2000}$")
 
 
 def tool_browser_open(cfg, args):
-    """allow = web: opens a web page in a new cmux browser pane in this session's workspace.
+    """allow = web: opens a web page in a new cmux browser tab in this session's workspace.
     No browser automation: the agent can't click, type or read the page."""
     url = args.get("url")
     if not isinstance(url, str) or not URL_RE.match(url):
         raise Refused("url must be one http:// or https:// address without spaces")
     own = own_or_refuse(cfg)
-    # No --surface: cmux browser takes it as the browser to load the URL in, not
-    # the pane to open next to (seen on the Mac 2026-12-03).
-    cmux(cfg, ["browser", "open", url, "--workspace", own, "--focus", "false"])
+    try:
+        cmux(cfg, ["browser", "open", url, "--workspace", own])
+    except Refused as e:
+        raise Refused(f"{e} (with cmux's own browser switched off, cmux opens no browser tab)")
     return {"opened": url}
 
 
 def tool_history(cfg, args):
-    """allow = history: agent sessions cmux keeps, or a search in them."""
-    query = text_arg(args, "query", 200, required=False)
+    """allow = history: a search in the prompts and replies of the agent sessions cmux keeps."""
+    query = text_arg(args, "query", 200)
     limit = args.get("limit", 20)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise Refused("limit must be a number from 1 to 100")
-    if query is None:
-        return {"sessions": cmux(cfg, ["vault", "sessions", "--limit", str(limit)])}
-    return {"found": cmux(cfg, ["vault", "search", query, "--limit", str(limit)])}
+    return {"found": cmux(cfg, ["agent", "search", query, "-n", str(limit)])}
 
 
-ACTIVITY = {"processes": ["top", "--all", "--processes"], "notifications": ["list-notifications"],
-            "events": ["events", "--limit", "100", "--timeout", "2", "--no-ack", "--no-heartbeat"]}
+ACTIVITY = ("agents", "notifications", "events")
 
 
 def tool_activity(cfg, args):
-    """allow = programs: processes of all workspaces, all notifications, or recent cmux events."""
+    """allow = programs: the agents of all workspaces, all notifications, or recent cmux events."""
     kind = args.get("kind")
     if kind not in ACTIVITY:
         raise Refused(f"kind must be one of: {', '.join(ACTIVITY)}")
-    out = cmux(cfg, ACTIVITY[kind], timed_out_ok=kind == "events")
-    return {kind: out or ("no events in the last 2 seconds" if kind == "events" else out)}
+    if kind == "agents":
+        items = cmuxj(cfg, ["terminal", "list", "--agents"])
+        return {kind: [{k: a.get(k) for k in ("name", "harness", "status", "workspace", "title")}
+                       for a in (items if isinstance(items, list) else []) if isinstance(a, dict)]}
+    if kind == "notifications":
+        return {kind: cmux(cfg, ["notification", "list", "--limit", "100"])}
+    out = cmux(cfg, ["events", "--timeout", "2", "--no-heartbeats"], timed_out_ok=True)
+    return {kind: out or "no events in the last 2 seconds"}
 
 
-WS = {"workspace": {"type": "string", "description": "A ref like workspace:12, from cmux_list"}}
-PANE = {"pane": {"type": "string", "description": "A ref like surface:12, from cmux_pane_open"}}
+WS = {"workspace": {"type": "string", "description": "A workspace id like ws_0123…, from cmux_list"}}
+PANE = {"pane": {"type": "string", "description": "A pane id like pane_0123…, from cmux_pane_open"}}
+REPO = {"repo": {"type": "string", "description": "a git repo inside this session's folder, e.g. my-app "
+                 "(default: the folder itself)"}}
 TOOLS = [
-    ("cmux_list", tool_list, "All cmux workspaces of a window (default: the current one): ref, title, "
-     "color, description, folder, pinned, selected. this_session marks the workspace this session runs in.",
+    ("cmux_list", tool_list, "All cmux workspaces, or those of one window: id, title, color, description, folder, "
+     "pinned, selected. this_session marks the workspace this session runs in.",
      {"window": {"type": "string", "description": "a window id from cmux_window_list"}}, []),
     ("cmux_open", tool_open, "Opens a repository in a new cmux workspace named after it, colored, in "
      "~/Workspace/<name> (the user's settings may start a command there, e.g. cbox); clones it first when missing. A bare name is enough when the "
@@ -1373,12 +1405,11 @@ TOOLS = [
                     "(default: the first that has the repo)"}}, ["repo"]),
     ("cmux_select", tool_select, "Switches cmux to a workspace.", WS, ["workspace"]),
     ("cmux_move", tool_move, "Moves a workspace to a place in the sidebar (index; 0 is the top), or to "
-     "another cmux window (window). Pinned workspaces stay at the top: unpin them first.",
+     "another cmux window (window; new opens one). Pinned workspaces stay at the top: unpin them first.",
      dict(WS, index={"type": "integer"}, window={"type": "string", "description": "a window id from "
-                                                 "cmux_window_list"}), ["workspace"]),
-    ("cmux_window_list", tool_window_list, "The cmux windows: id, index, how many workspaces, the selected one. "
-     "cmux_list shows one window's workspaces (default: the current window).", {}, []),
-    ("cmux_window_new", tool_window_new, "Opens a new cmux window.", {}, []),
+                                                 "cmux_window_list, or new"}), ["workspace"]),
+    ("cmux_window_list", tool_window_list, "The cmux windows: id, how many workspaces, the selected one, which "
+     "is in front. cmux_list shows one window's workspaces.", {}, []),
     ("cmux_rename", tool_rename, "Renames a workspace.", dict(WS, title={"type": "string"}), ["workspace", "title"]),
     ("cmux_color", tool_color, "Sets a workspace's color, or clears it with color null.",
      dict(WS, color={"type": ["string", "null"], "description": "#RRGGBB or one of: " + ", ".join(COLORS)}),
@@ -1401,30 +1432,21 @@ TOOLS = [
          "text": {"type": "string", "description": "add: the item"},
          "item": {"type": "integer", "description": "check, uncheck, start, rm: the item's number from list"}},
      ["action"]),
-    ("cmux_pr", tool_pr, "Links a pull request of this session's repo in its sidebar entry, by number; null "
-     "clears it.", {"number": {"type": ["integer", "null"]}, "repo": {"type": "string", "description": "a git repo inside this session's folder, e.g. my-app "
-                  "(default: the folder itself)"}}, ["number"]),
-    ("cmux_flash", tool_flash, "Flashes this session's own tab, or a pane it opened, so the user looks there.",
-     {"pane": {"type": "string", "description": "a ref like surface:12 from cmux_pane_open (default: own tab)"}}, []),
-    ("cmux_usage", tool_usage, "CPU and memory use of this session's workspace, per pane.", {}, []),
+    ("cmux_flash", tool_flash, "Flashes this session's own pane, or a pane it opened, so the user looks there.",
+     {"pane": {"type": "string", "description": "a pane id from cmux_pane_open (default: this session's own)"}}, []),
     ("cmux_help", tool_help, "cmux's own CLI help: everything cmux can do, or one topic. For reference when "
      "talking with the user about cmux; this session can only use its cmux_* tools.",
      {"topic": {"type": "string", "enum": list(HELP_TOPICS), "description": "default: the whole CLI"}}, []),
     ("cmux_tab_rename", tool_tab_rename, "Renames this session's own tab, or the tab of a pane this session "
      "opened (pane).", {"title": {"type": "string"},
-                        "pane": {"type": "string", "description": "a ref like surface:12 from cmux_pane_open "
+                        "pane": {"type": "string", "description": "a pane id from cmux_pane_open "
                                  "(default: this session's own tab)"}}, ["title"]),
-    ("cmux_show", tool_show, "Shows the user a markdown file, or a git diff, from this session's folder in a "
-     "viewer next to this session's pane. You get back only that it opened.", {
+    ("cmux_show", tool_show, "Shows the user a markdown file from this session's folder, or cmux's diff viewer "
+     "of its repo (diff = true), next to this session's pane. You get back only that it opened.", dict({
          "file": {"type": "string", "description": "a markdown file, relative to this session's folder"},
-         "diff": {"type": "string", "enum": list(DIFF_SOURCES)},
-         "base": {"type": "string", "description": "diff = branch: compare with this branch (default: cmux picks)"},
-         "title": {"type": "string"}, "repo": {"type": "string", "description": "a git repo inside this session's folder, e.g. my-app "
-                  "(default: the folder itself)"}}, []),
+         "diff": {"type": "boolean", "description": "true: the diff viewer"}}, **REPO), []),
     ("cmux_comments", tool_comments, "The review comments the user left in cmux's diff viewer for this "
-     "session's repo: file, lines and message. Pending ones unless all is true.",
-     {"all": {"type": "boolean"}, "repo": {"type": "string", "description": "a git repo inside this session's folder, e.g. my-app "
-                  "(default: the folder itself)"}}, []),
+     "session's repo: file, lines and message.", dict(REPO), []),
     ("cmux_close", tool_close, "Closes a workspace and ends whatever runs in it. Ask the user first.", WS, ["workspace"]),
     ("cmux_pane_open", tool_pane_open, "Opens a pane right of this session's that runs one of the user's named "
      "commands (e.g. another agent); more panes stack in that column. The pane closes when the command ends.", {
@@ -1432,48 +1454,49 @@ TOOLS = [
          "label": {"type": "string", "description": "a tab title, e.g. the task"}}, ["command"]),
     ("cmux_pane_list", tool_pane_list, "The panes this session opened that still exist, the command names "
      "cmux_pane_open takes, how many panes are open on this Mac, and the most the user allows.", {}, []),
-    ("cmux_pane_send", tool_pane_send, "Types one line into a pane this session opened, then Enter (unless "
-     "enter is false). No \\n, \\r or \\t in the text.", dict(PANE, text={"type": "string"}, enter={"type": "boolean"}), ["pane", "text"]),
+    ("cmux_pane_send", tool_pane_send, "Types one line into a pane this session opened and presses Enter. "
+     "cmux refuses while an agent there waits on a question.", dict(PANE, text={"type": "string"}), ["pane", "text"]),
     ("cmux_pane_key", tool_pane_key, "Presses a key in a pane this session opened, e.g. ctrl-c or escape.",
      dict(PANE, key={"type": "string", "enum": list(KEYS)}), ["pane", "key"]),
     ("cmux_pane_read", tool_pane_read, "The last lines on the screen of a pane this session opened.",
      dict(PANE, lines={"type": "integer", "description": f"1 to {READ_LINES_MAX}, default 50"}), ["pane"]),
     ("cmux_pane_focus", tool_pane_focus, "Puts the keyboard focus on a pane this session opened.", PANE, ["pane"]),
     ("cmux_pane_resize", tool_pane_resize, "Makes a pane this session opened wider, narrower, taller or "
-     "shorter by moving its left (or top) border, or its right (or bottom) one when it has no other; the pane "
-     "across that border, this session's own or another it opened, gives or takes the space. "
-     "Returns the new width or height.",
+     "shorter by moving the divider next to it; the panes across it, this session's own or others it opened, "
+     "give or take the space. Returns the pane's share of that space in percent.",
      dict(PANE, size={"type": "string", "enum": list(SIZES)},
-          amount={"type": "integer", "description": f"points, 1 to {RESIZE_MAX}, default 100"}),
+          amount={"type": "integer", "description": f"percent, 1 to {RESIZE_MAX}, default 10"}),
      ["pane", "size"]),
     ("cmux_pane_swap", tool_pane_swap, "Swaps the places of two panes this session opened.",
-     dict(PANE, **{"with": {"type": "string", "description": "the other pane, a ref like surface:13"}}),
+     dict(PANE, **{"with": {"type": "string", "description": "the other pane's id"}}),
      ["pane", "with"]),
     ("cmux_screen_read", tool_screen_read, "The last lines on the screen of any terminal in a workspace: one "
-     "surface, or all of them.", dict(WS, surface={"type": "string", "description": "a ref like surface:12 "
-                                                   "(default: every terminal in the workspace)"},
-                                     lines={"type": "integer", "description": f"1 to {READ_LINES_MAX}, default 50"}),
+     "terminal, or all of them.", dict(WS, terminal={"type": "string", "description": "an id like term_0123… "
+                                                     "(default: every terminal in the workspace)"},
+                                       lines={"type": "integer", "description": f"1 to {READ_LINES_MAX}, default 50"}),
      ["workspace"]),
     ("cmux_screenshot", tool_screenshot, "A picture of the front cmux window.", {}, []),
     ("cmux_agent_message", tool_agent_message, "Sends a message to the agent in another workspace; cmux "
-     "delivers it when that agent can take it.", dict(WS, text={"type": "string"}), ["workspace", "text"]),
+     "delivers it when that agent can take it.", dict(WS, text={"type": "string"}, agent={
+         "type": "string", "description": "when several agents run there: its name or terminal id"}),
+     ["workspace", "text"]),
     ("cmux_agent_inbox", tool_agent_inbox, "Messages other agents sent to this session.",
      {"mark_read": {"type": "boolean"}}, []),
-    ("cmux_browser_open", tool_browser_open, "Opens a web page in a new cmux browser pane in this session's "
+    ("cmux_browser_open", tool_browser_open, "Opens a web page in a new cmux browser tab in this session's "
      "workspace, for the user to look at.", {"url": {"type": "string"}}, ["url"]),
-    ("cmux_history", tool_history, "Agent sessions cmux keeps (newest first), or a search in them.",
-     {"query": {"type": "string"}, "limit": {"type": "integer", "description": "1 to 100, default 20"}}, []),
-    ("cmux_activity", tool_activity, "Processes in all workspaces, all cmux notifications, or recent cmux "
-     "events.", {"kind": {"type": "string", "enum": list(ACTIVITY)}}, ["kind"]),
+    ("cmux_history", tool_history, "Searches the prompts and replies of the agent sessions cmux keeps.",
+     {"query": {"type": "string"}, "limit": {"type": "integer", "description": "1 to 100, default 20"}}, ["query"]),
+    ("cmux_activity", tool_activity, "The coding agents in all workspaces (name, state, title), all cmux "
+     "notifications, or recent cmux events.", {"kind": {"type": "string", "enum": list(ACTIVITY)}}, ["kind"]),
     ("cmux_pane_close", tool_pane_close, "Closes a pane this session opened and ends what runs in it.", PANE, ["pane"]),
 ]
 # The permission each tool needs (PERMISSIONS), or None: always on. A test
 # checks that every tool is listed.
 TOOL_PERMISSIONS = {
     **dict.fromkeys(("cmux_notify", "cmux_status", "cmux_progress", "cmux_log", "cmux_tab_rename",
-                     "cmux_todo", "cmux_pr", "cmux_flash", "cmux_usage", "cmux_help"), None),
+                     "cmux_todo", "cmux_flash", "cmux_help"), None),
     **dict.fromkeys(("cmux_list", "cmux_open", "cmux_select", "cmux_move", "cmux_rename", "cmux_color",
-                     "cmux_describe", "cmux_pin", "cmux_window_list", "cmux_window_new"), "organize"),
+                     "cmux_describe", "cmux_pin", "cmux_window_list"), "organize"),
     **dict.fromkeys(("cmux_show", "cmux_comments"), "show"),
     **dict.fromkeys(("cmux_pane_open", "cmux_pane_list", "cmux_pane_send", "cmux_pane_key", "cmux_pane_read",
                      "cmux_pane_focus", "cmux_pane_resize", "cmux_pane_swap", "cmux_pane_close"), "helpers"),
@@ -1618,7 +1641,7 @@ def check(verbose=False, say=print):
         say(f"✖ {e}")
         return 1
     try:
-        items = every_workspace(cfg)
+        items = workspaces(cfg)
     except Refused as e:
         say(f"✖ {e}")
         return 1
@@ -1883,7 +1906,7 @@ def setup_cmd(ask=input, say=print, clear=lambda: None):
 # For programs on the Mac that act only where the user looks, such as cbox's
 # spoken replies (when = cmux-safe-mcp focused). Not an MCP tool: it reads only
 # which workspace is shown, and whether cmux is the app in front. It checks the
-# workspace, not the pane: cmux 0.65 reports no pane focus that follows clicks.
+# workspace, not the pane: cmux reports no pane focus that follows clicks.
 
 def frontmost_bundle():
     """The bundle id of the app in front (macOS lsappinfo), or None."""
@@ -1905,8 +1928,8 @@ def frontmost_bundle():
 def focused():
     """0: the workspace in CMUX_WORKSPACE_ID is shown and cmux is in front;
     1: it isn't; 2: can't tell (message on stderr)."""
-    workspace = os.environ.get("CMUX_WORKSPACE_ID", "")
-    if not WORKSPACE_RE.match(workspace):
+    workspace = os.environ.get("CMUX_WORKSPACE_ID", "").lower()
+    if not (UUID_RE.match(workspace) or WORKSPACE_RE.match(workspace)):
         print("✖ CMUX_WORKSPACE_ID is missing: run it with the environment of a cmux terminal", file=sys.stderr)
         return 2
     try:
@@ -1914,22 +1937,21 @@ def focused():
             cfg = load_config()
         except Refused:
             cfg = {}  # no settings file: cmux from PATH
-        data = json.loads(cmux(cfg, ["identify", "--json", "--id-format", "both", "--no-caller"]))
+        now = cmuxj(cfg, ["workspace", "focused", "show"])
+        if not isinstance(now, dict) or not WORKSPACE_RE.match(str(now.get("id", ""))):
+            print("✖ cmux does not say which workspace is shown", file=sys.stderr)
+            return 2
+        if workspace not in (now["id"], ws_key(now)):
+            return 1
+        own = cmuxj(cfg, ["identify"]).get("bundle_id")
     except Refused as e:
         print(f"✖ {e}", file=sys.stderr)
         return 2
-    except ValueError:
-        print("✖ cmux identify gave no JSON", file=sys.stderr)
-        return 2
-    now = data.get("focused") if isinstance(data, dict) else None
-    if not isinstance(now, dict):
-        print("✖ cmux identify does not say which workspace is shown", file=sys.stderr)
-        return 2
-    if workspace.lower() not in {str(now.get(k, "")).lower() for k in ("workspace_id", "workspace_ref")}:
-        return 1
-    front, own = frontmost_bundle(), data.get("bundle_identifier")
+    except AttributeError:
+        own = None
+    front = frontmost_bundle()
     if front is None or not own:
-        print("✖ can't tell which app is in front (needs macOS lsappinfo)", file=sys.stderr)
+        print("✖ can't tell which app is in front (needs macOS lsappinfo and the cmux app)", file=sys.stderr)
         return 2
     return 0 if front == own else 1
 
