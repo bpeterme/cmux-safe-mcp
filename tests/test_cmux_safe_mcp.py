@@ -1478,6 +1478,10 @@ class VersionTests(Base):
         self.assertEqual(p.stdout, "")
         self.assertEqual(p.stderr, "✖ Unknown command: chek  (see csafe help)\n")
 
+    def test_script_is_executable(self):
+        # A manual install or a repo copy runs it directly; Homebrew sets the bit itself.
+        self.assertTrue(os.access(SCRIPT, os.X_OK), "chmod +x cmux-safe-mcp and git update-index --chmod=+x")
+
     def test_unreleased_source_says_dev(self):
         self.assertEqual(self.version_of(SCRIPT), "cmux-safe-mcp dev")
         self.assertEqual(self.server_version_of(SCRIPT), "dev")
