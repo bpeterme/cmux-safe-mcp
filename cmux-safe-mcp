@@ -1368,7 +1368,7 @@ def tool_history(cfg, args):
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise Refused("limit must be a number from 1 to 100")
     if query is None:
-        return {"sessions": cmux(cfg, ["agent", "ls", "--all"])}
+        return {"sessions": cmux(cfg, ["agent", "list", "--limit", str(limit)])}
     return {"found": cmux(cfg, ["agent", "search", query, "-n", str(limit)])}
 
 

@@ -52,7 +52,7 @@ use `--json`; a change answers `{"revision", "value"}`.
 | `cmux_agent_message` | `terminal list --agents` (the agents in `<w>`; never their `last_reply`), then `agent message <name or term> --from <own workspace title> -- <text>` |
 | `cmux_agent_inbox` | `agent inbox <own terminal> [--ack]` |
 | `cmux_browser_open` | `browser open <http(s) url> --workspace <ws>` |
-| `cmux_history` | `agent ls --all`; `agent search <query> -n <n>` |
+| `cmux_history` | `agent list --limit <n>` (running and ended agents); `agent search <query> -n <n>` |
 | `cmux_activity` | `terminal list --agents` (name, harness, status, workspace, title only); `notification list --limit 100`; `events --timeout 2 --no-heartbeats` (exit 124 at the timeout is fine) |
 
 ## Checked on the Mac (2026-12-17, cmux 2.0.0)
@@ -72,30 +72,24 @@ use `--json`; a change answers `{"revision", "value"}`.
   the viewer actions for `cmux_show`.
 - With cmux's own browser switched off, `browser open` opens the default
   browser instead.
+- `pane flash-focused --target`, `browser open-markdown-file --target --path`,
+  `browser open-diff-viewer --target --path`, `workspace move-to-new-window
+  --target`, `workspace move-to-window --target --window`, `window screenshot
+  --out` (writes that file), `workspace create --shell` (runs in `--cwd`),
+  `update --description` (`extra.description`) and `agent inbox <term>` all work.
+- `agent ls --all` lists only acpmux sessions, hence `agent list` for history.
+- An agent started by hand has no name (`name` null in `terminal list --agents`).
 
 ## Checklist on the Mac
 
-Still to confirm on a real cmux. Run in a cmux terminal, one line at a time,
-and compare with the comment. Replace the ids with the ones the line above
-prints.
+Still to confirm on a real cmux: messages to an agent without a name. Run in
+a cmux terminal and compare with the comment. Replace the id with one the line
+above prints.
 
 ```sh
-cmux --json terminal show "$CMUX_TUI_TERMINAL_ID"                                # tab_id of this terminal
-cmux --json tab tab_… show                                                       # pane_id: this session's pane
-P=pane_…
-cmux pane flash-focused --target "$P"                                            # this pane flashes
-cmux browser open-markdown-file --target "$P" --path "$PWD/README.md"            # a markdown viewer opens next to this pane
-cmux browser open-diff-viewer --target "$P" --path "$PWD"                        # the diff viewer of this repo opens
-cmux --json window list                                                          # each window: id, workspaces
-cmux workspace move-to-new-window --target ws_…                                  # another workspace moves to a new window
-cmux workspace move-to-window --target ws_… --window win_…                       # and back
-cmux window screenshot --out /tmp/shot.png && ls -l /tmp/shot.png                # a picture of the front window
-cmux --json workspace create --name check --cwd "$HOME" --shell 'pwd; exec "${SHELL:-/bin/zsh}" -l'   # the new workspace prints your home folder
-cmux workspace ws_… update --description "a test" && cmux --json workspace list  # extra.description reads "a test"
-cmux --json terminal list --agents                                               # agents with name and terminal
-cmux agent message <name> --from check -- "hello"                                # the agent there gets it
-cmux agent inbox "$CMUX_TUI_TERMINAL_ID"                                         # this terminal's messages
-cmux agent ls --all                                                              # agent sessions
+cmux --json terminal list --agents                                               # agents with name (often null) and terminal
+cmux agent message term_… --from check -- "hello"                                # the agent in that terminal gets the message
+cmux --json agent list --limit 5                                                 # running and ended agents
 ```
 
 If a line does not do what its comment says, note the line and cmux's output:

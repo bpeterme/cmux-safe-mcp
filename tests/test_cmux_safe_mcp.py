@@ -861,7 +861,7 @@ class TrustTests(Base):
         self.call("cmux_history", {"query": "deploy", "limit": 5})
         self.call("cmux_activity", {"kind": "notifications"})
         self.assertEqual(self.argv("agent") + self.argv("notification"), [
-            ["agent", "ls", "--all"], ["agent", "search", "deploy", "-n", "5"],
+            ["agent", "list", "--limit", "20"], ["agent", "search", "deploy", "-n", "5"],
             ["notification", "list", "--limit", "100"]])
         self.assertEqual(self.call("cmux_activity", {"kind": "events"})["events"].splitlines()[0], '{"seq": 1}')
         self.write_json("agents.json", AGENTS)
