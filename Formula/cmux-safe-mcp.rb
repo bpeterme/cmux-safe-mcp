@@ -20,8 +20,10 @@ class CmuxSafeMcp < Formula
       Set it up: the repos agents may open, and what they may do in cmux:
         csafe setup
 
-      In cmux's settings, choose password mode and set a password, so that
-      cmux-safe-mcp can reach cmux from outside its terminals. Then check:
+      Needs cmux 2.0. So that cmux-safe-mcp can reach the cmux app from outside
+      its terminals, add to ~/.config/cmux-next/cmux-next.json:
+        "automation": { "socketControlMode": "automation" }
+      Then check:
         csafe check
 
       Add it to your MCP client, e.g. in an "mcpServers" entry:

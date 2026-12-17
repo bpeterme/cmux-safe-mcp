@@ -1,6 +1,6 @@
 # Install and set up
 
-Needs macOS with cmux, `python3` and `git` (both come with the Command Line
+Needs macOS with cmux 2.0, `python3` and `git` (both come with the Command Line
 Tools). There are no other dependencies; the server is one file.
 
 ## Homebrew (recommended)
@@ -85,10 +85,18 @@ visible in containers.
 
 ## 2. Let it reach cmux
 
-By default, cmux only accepts processes started in its own terminals. An MCP
-server that runs in the background (cbox's relay, for example) is refused. In
-cmux's settings, choose **password mode** and set a password: the cmux CLI
-then uses the saved password by itself.
+Workspaces, panes and terminals work through cmux's session daemon. Windows,
+the viewers (`cmux_show`), the browser and screenshots need the cmux app's
+socket, which by default accepts no one. cmux has no switch for it in its
+settings window: open its settings file (cmux: Settings > Developer > Settings
+File, `~/.config/cmux-next/cmux-next.json`) and add
+
+```json
+"automation": { "socketControlMode": "automation" }
+```
+
+`cmuxOnly` is not enough: it refuses an MCP server that runs in the background
+(cbox's relay, for example).
 
 Check from a terminal that is *not* cmux (e.g. Terminal.app):
 

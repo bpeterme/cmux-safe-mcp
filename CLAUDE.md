@@ -22,8 +22,8 @@ without cbox, and nothing in it may depend on cbox.
    - `show`: shows the *user* content from the session's own folder; the agent
      never gets the content back.
    - `helpers`: the pane tools. They act only on panes this server opened for
-     the calling session (owner = its `CMUX_SURFACE_ID`, recorded in the state
-     file), never on the session's own pane or anyone else's. Layout exception:
+     the calling session (owner = its `CMUX_TUI_TERMINAL_ID`, recorded in the
+     state file), never on the session's own pane or anyone else's. Layout exception:
      after opening a pane the server may widen the session's own pane to
      `lead_width`, and `cmux_pane_resize` may make it wider or narrower when it
      resizes a pane next to it (OK'd 2026-11-17 and 2026-11-29). No other
@@ -40,12 +40,12 @@ without cbox, and nothing in it may depend on cbox.
 2. **Start commands come only from the settings** (`[settings] command =` for
    workspaces, a name from `[commands]` for panes), never from a tool argument.
 3. **Every tool maps to fixed cmux argv lists**: no shell. Values from the agent
-   are checked before use: workspace refs by regex, text without control
+   are checked before use: cmux ids by regex (`ws_`, `pane_`, …), text without control
    characters, never starting with `-`, length limits.
 4. **`cmux_list` passes on only `LIST_FIELDS`.** cmux also reports the latest
    messages of agents in each workspace; those never leave this server.
-5. **No default targets:** drop `CMUX_WORKSPACE_ID`/`CMUX_SURFACE_ID` when calling
-   cmux, and pass `--workspace` explicitly.
+5. **No default targets:** drop every `CMUX_*` variable but `CMUX_SOCKET_PATH`
+   when calling cmux, and name each object by its id.
 6. **Destructive permissions are off by default** (`close`). Close never
    closes the agent's own workspace. Open panes are capped (`max_panes`),
    counting only panes that still exist.
