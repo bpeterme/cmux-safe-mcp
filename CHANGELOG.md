@@ -2,6 +2,13 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-17
+
+- **cmux 2.0:** cmux-safe-mcp now works with cmux 2.0 only. Workspaces, panes and terminals are named by cmux 2.0's ids (`ws_…`, `pane_…`). Windows, the viewers and the browser need cmux's app socket: set `"automation": {"socketControlMode": "automation"}` in `~/.config/cmux-next/cmux-next.json` (see docs/install.md).
+- **Gone with cmux 2.0:** `cmux_pr`, `cmux_usage` and `cmux_window_new` (move a workspace with `cmux_move` and `window = "new"` instead). `cmux_pane_send` always presses Enter; `cmux_show` shows the diff viewer with `diff = true`.
+- **Messages go to agents:** `cmux_agent_message` reaches the agent running in a workspace; with several there, it asks which one.
+- **cbox:** pane tools and the own tab need `CMUX_TUI_TERMINAL_ID`, which cbox passes on from its next release.
+
 ## 2026-12-07
 
 - **`csafe focused`:** tells other programs whether a session's workspace is the one you look at (exit 0) or not (exit 1). With cbox, replies are then read aloud only when you look at that workspace (`when = cmux-safe-mcp focused` in its `say` resource).

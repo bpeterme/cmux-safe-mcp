@@ -18,79 +18,105 @@ def load():
 
 m = load()
 
-# The fake cmux logs each call (argv and the env cmux-safe-mcp passes) and answers
-# like the real one: "OK workspace:<n>" for new-workspace, JSON for the list.
+
+def ident(kind, digit):
+    return f"{kind}_" + str(digit) * 32
+
+
+def new_id(kind, n):
+    """The id the fake cmux gives the n-th pane split's pane, tab or terminal."""
+    return f"{kind}_{0xa0 + n:032x}"
+
+
+WS1, WS2, WS_NEW = ident("ws", 1), ident("ws", 2), ident("ws", 4)
+OWN_ID = "11111111-2222-4333-8444-555555555555"  # CMUX_WORKSPACE_ID: WS1's key
+LEAD, OWN_TAB, OWN_TERM = ident("pane", 7), ident("tab", 7), ident("term", 7)
+SCREEN = ident("screen", 5)
+WIN = ident("win", 3)
+
+# The fake cmux logs each call (argv without --json, and the env cmux-safe-mcp
+# passes) and answers like cmux 2.0: JSON from the files a test writes, a change
+# as {"revision", "value"}, errors as JSON on stderr.
 FAKE_CMUX = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, sys
     here = os.path.dirname(os.path.abspath(__file__))
+    args = sys.argv[1:]
+    js = args[:1] == ["--json"]
+    args = args[1:] if js else args
     with open(os.path.join(here, "cmux.log"), "a") as f:
-        f.write(json.dumps({"argv": sys.argv[1:], "ws": os.environ.get("CMUX_WORKSPACE_ID"),
-                            "sf": os.environ.get("CMUX_SURFACE_ID"),
+        f.write(json.dumps({"argv": args, "json": js, "ws": os.environ.get("CMUX_WORKSPACE_ID"),
+                            "sf": os.environ.get("CMUX_SURFACE_ID"), "term": os.environ.get("CMUX_TUI_TERMINAL_ID"),
                             "quiet": os.environ.get("CMUX_QUIET"), "cwd": os.getcwd()}) + "\\n")
+    def read(name, default=None):
+        p = os.path.join(here, name)
+        return open(p).read() if os.path.exists(p) else default
+    def fail(code, msg, status=1):
+        sys.stderr.write(json.dumps({"code": code, "message": msg, "retryable": False}) + "\\n")
+        sys.exit(status)
+    def change(value):
+        print(json.dumps({"generation": "g", "replayed": False, "revision": "1", "value": value}))
     if os.path.exists(os.path.join(here, "cmux.fail")):
-        sys.stderr.write("Error: ERROR: Access denied - only processes started inside cmux can connect\\n")
-        sys.exit(1)
-    def surface():
-        return sys.argv[sys.argv.index("--surface") + 1]
-    closed = os.path.join(here, "closed")
-    gone = open(closed).read().split() if os.path.exists(closed) else []
-    if sys.argv[1] == "new-workspace":
-        print("OK workspace:42")
-    elif sys.argv[1] == "new-split":
-        n = len([l for l in open(os.path.join(here, "cmux.log")) if '"new-split"' in l])
-        print(f"OK surface:{99 + n} workspace:1")
-    elif sys.argv[1] in ("read-screen", "send", "send-key", "close-surface") and surface() in gone:
-        sys.stderr.write("Error: not_found: surface not found\\n")
-        sys.exit(1)
-    elif sys.argv[1] == "read-screen":
-        print(f"screen of {surface()}")
-    elif sys.argv[1] == "close-surface":
-        open(closed, "a").write(surface() + "\\n")
-        print("OK")
-    elif sys.argv[1] == "shot":
-        out = sys.argv[sys.argv.index("--out") + 1]
+        fail("app.transport", "ERROR: Access denied - only processes started inside cmux can connect")
+    closed = (read("closed") or "").split()
+    if len(args) > 1 and args[1] in closed and args[0] in ("pane", "terminal", "tab"):
+        fail("selector.not_found", "no " + args[0] + " matches " + args[1])
+    scope, rest = args[0], args[2:]
+    if args[:2] == ["workspace", "list"]:
+        print(read("list.json"))
+    elif args[:2] == ["workspace", "create"]:
+        change({"workspace_id": "%s", "kind": "terminal"})
+    elif args[:3] == ["workspace", "focused", "show"]:
+        print(read("focused.json") or fail("selector.not_found", "no workspace is focused"))
+    elif scope == "workspace" and rest[:2] == ["status", "list"]:
+        print(read("status.json", '[{"entries": []}]'))
+    elif scope == "workspace" and rest[:2] == ["checklist", "list"]:
+        print(read("checklist.json", '[{"items": []}]'))
+    elif args[:2] == ["window", "list"]:
+        print(read("windows.json", "[]"))
+    elif args[:2] == ["window", "screenshot"]:
+        out = args[args.index("--out") + 1]
         open(out, "wb").write(b"PNGDATA")
-        print(f"10x10 7 {out}")
-    elif sys.argv[1] == "list-windows" and os.path.exists(os.path.join(here, "windows.json")):
-        print(open(os.path.join(here, "windows.json")).read())
-    elif sys.argv[1] == "list-workspaces" and "--window" in sys.argv and os.path.exists(
-            os.path.join(here, "list-" + sys.argv[sys.argv.index("--window") + 1] + ".json")):
-        print(open(os.path.join(here, "list-" + sys.argv[sys.argv.index("--window") + 1] + ".json")).read())
-    elif sys.argv[1] == "events":
+        print(json.dumps({"ran": True, "result": {"path": out}}))
+    elif args[:2] == ["terminal", "list"]:
+        print(read("agents.json" if "--agents" in args else "terminal-list.json", "[]"))
+    elif scope in ("terminal", "tab") and rest == ["show"]:
+        data = json.loads(read(scope + "s.json", "{}"))
+        print(json.dumps(data[args[1]]) if args[1] in data else fail("selector.not_found", "no " + scope))
+    elif scope == "pane" and rest == ["show"]:
+        print(json.dumps({"id": args[1], "screen_id": "%s", "focused": False}))
+    elif scope == "pane" and rest[:1] == ["split"] and rest[1:2] in (["--right"], ["--down"]):
+        n = len([l for l in open(os.path.join(here, "cmux.log")) if '"split", "--' in l])
+        change({"kind": "terminal", "pane_id": "pane_%%032x" %% (0xa0 + n), "tab_id": "tab_%%032x" %% (0xa0 + n),
+                "terminal_id": "term_%%032x" %% (0xa0 + n), "screen_id": "%s", "workspace_id": "%s"})
+    elif scope == "pane" and rest == ["close"]:
+        open(os.path.join(here, "closed"), "a").write(args[1] + "\\n")
+        change({})
+    elif scope == "screen" and rest == ["layout", "export"]:
+        print(read("layout.json") or json.dumps({"root": {"kind": "leaf", "pane_id": "%s"}}))
+    elif scope == "terminal" and rest[:2] == ["screen", "read"]:
+        print("screen of " + args[1])
+    elif args[:3] == ["git", "comments", "list"]:
+        print(json.dumps({"comments": [{"filePath": "a.py", "message": "why?"}], "root": args[-1]}))
+    elif scope == "events":
         print('{"seq": 1}')
-        sys.stderr.write("Error: Timed out waiting for a matching event\\n")
-        sys.exit(1)
-    elif sys.argv[1] == "list-windows":
-        print(json.dumps([{"index": 0, "id": "AAAAAAAA-0000-4000-8000-000000000001", "key": True,
-                           "workspace_count": 2, "selected_workspace_id": "x"}]))
-    elif sys.argv[1] == "new-window":
-        print("OK BBBBBBBB-0000-4000-8000-000000000002")
-    elif sys.argv[1] == "list-workspaces":
-        print(open(os.path.join(here, "list.json")).read())
-    elif sys.argv[1] == "list-status":
-        status = os.path.join(here, "status.txt")
-        print(open(status).read() if os.path.exists(status) else "No status entries")
-    elif sys.argv[1:3] == ["todo", "list"] and "--json" in sys.argv:
-        todo = os.path.join(here, "todo.json")
-        print(open(todo).read() if os.path.exists(todo) else '{"items": []}')
-    elif sys.argv[1] == "identify" and os.path.exists(os.path.join(here, "identify.json")):
-        print(open(os.path.join(here, "identify.json")).read())
-    elif sys.argv[1] == "list-panes":
-        layout = os.path.join(here, "panes-layout.json")
-        print(open(layout).read() if os.path.exists(layout) else "Error: no layout")
+        print('{"timed_out": true, "type": "timeout"}')
+        sys.exit(124)
+    elif scope == "identify":
+        print(read("identify.json") or "OK")
     else:
-        print("OK")
-    """)
-
-OWN_ID = "11111111-2222-4333-8444-555555555555"
+        change({}) if js else print("OK")
+    """ % (WS_NEW, SCREEN, SCREEN, WS1, LEAD))
 
 
-def workspace(ref, title, folder, wid="00000000-0000-0000-0000-000000000000", **kw):
-    w = {"ref": ref, "id": wid, "title": title, "custom_color": None, "description": None,
-         "current_directory": folder, "pinned": False, "selected": False,
-         "latest_conversation_message": "SECRET agent text", "latest_submitted_message": "SECRET prompt",
-         "remote": {"state": "disconnected"}}
+def workspace(wid, title, folder, key="00000000-0000-0000-0000-000000000000", **kw):
+    """A row of cmux's workspace list --tree; the tab names stand for what cmux
+    shows of each workspace beyond its metadata."""
+    tabs = [{"id": ident("tab", 9), "content_kind": "terminal", "content_id": ident("term", 9), "cwd": folder,
+             "name": "SECRET agent text"}] if folder else []
+    w = {"id": wid, "name": title, "extra": {"key": key, "color": None, "name_source": "user"}, "pinned": False,
+         "focused": False, "created_by": {"agent": "SECRET creator"}, "session_id": "session_" + "0" * 32,
+         "panes": [{"id": ident("pane", 9), "screen_id": SCREEN, "tabs": tabs}]}
     w.update(kw)
     return w
 
@@ -106,13 +132,14 @@ class Base(unittest.TestCase):
         with open(self.cmux, "w") as f:
             f.write(FAKE_CMUX)
         os.chmod(self.cmux, 0o755)
-        self.set_list([workspace("workspace:1", "Project A", "/somewhere/a", wid=OWN_ID),
-                       workspace("workspace:2", "Project B", "/somewhere/b")])
+        self.set_list([workspace(WS1, "Project A", "/somewhere/a", key=OWN_ID),
+                       workspace(WS2, "Project B", "/somewhere/b")])
+        self.own_terminal("/somewhere/a")
         self.env = dict(os.environ)
         self.addCleanup(self.restore_env)
-        os.environ.pop("CMUX_WORKSPACE_ID", None)
+        for k in ("CMUX_WORKSPACE_ID", "CMUX_SURFACE_ID", "CMUX_TUI_TERMINAL_ID"):
+            os.environ.pop(k, None)
         os.environ["PWD"] = "/nowhere"
-        os.environ.pop("CMUX_SURFACE_ID", None)
         os.environ["XDG_STATE_HOME"] = os.path.join(self.t, "state")
         os.environ["CMUX_SAFE_MCP_CONFIG"] = os.path.join(self.t, "config")
         self.write_config()
@@ -121,9 +148,22 @@ class Base(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.env)
 
+    def write_json(self, name, data):
+        with open(os.path.join(self.t, name), "w") as f:
+            json.dump(data, f)
+
     def set_list(self, items):
-        with open(os.path.join(self.t, "list.json"), "w") as f:
-            json.dump({"window_ref": "window:1", "workspaces": items}, f)
+        self.write_json("list.json", items)
+
+    def own_terminal(self, cwd):
+        """What cmux knows of the session's own terminal: its tab, that tab's pane."""
+        self.write_json("terminals.json", {OWN_TERM: {"id": OWN_TERM, "tab_id": OWN_TAB, "cwd": cwd}})
+        self.write_json("tabs.json", {OWN_TAB: {"id": OWN_TAB, "pane_id": LEAD, "content_id": OWN_TERM}})
+
+    def in_cmux(self):
+        """The environment of a session started in WS1's terminal."""
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        os.environ["CMUX_TUI_TERMINAL_ID"] = OWN_TERM
 
     def write_config(self, settings="", sources=None, folder=None):
         sources = sources if sources is not None else f"""
@@ -152,6 +192,17 @@ class Base(unittest.TestCase):
         except FileNotFoundError:
             return []
 
+    def argv(self, *start):
+        """The argv of the calls that start with these words."""
+        return [c["argv"] for c in self.calls() if c["argv"][:len(start)] == list(start)]
+
+    def changes(self):
+        """The calls that change something: no lookups."""
+        reads = (["workspace", "list"], ["window", "list"], ["terminal", "list"])
+        return [c["argv"] for c in self.calls() if c["argv"][:2] not in reads and c["argv"][2:] != ["show"]
+                and c["argv"][-2:] != ["layout", "export"] and c["argv"][2:4] not in (["status", "list"],
+                                                                                      ["checklist", "list"])]
+
     def call(self, name, args=None):
         return m.call(m.load_config(), name, args or {})
 
@@ -162,15 +213,15 @@ class Base(unittest.TestCase):
 
 
 class ListTests(Base):
-    def test_only_safe_fields_and_no_agent_messages(self):
+    def test_only_safe_fields_and_no_tab_names(self):
         out = self.call("cmux_list")
-        self.assertEqual([w["workspace"] for w in out["workspaces"]], ["workspace:1", "workspace:2"])
-        self.assertEqual(set(out["workspaces"][0]),
-                         {"workspace", "title", "color", "description", "folder", "pinned", "selected"})
+        self.assertEqual([w["workspace"] for w in out["workspaces"]], [WS1, WS2])
+        self.assertEqual(set(out["workspaces"][0]), set(m.LIST_FIELDS))
+        self.assertEqual(out["workspaces"][0]["folder"], "/somewhere/a")
         self.assertNotIn("SECRET", json.dumps(out))
 
     def test_marks_this_session_by_cmux_workspace_id(self):
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID.upper()  # cmux sets it in capitals
         out = self.call("cmux_list")
         self.assertTrue(out["workspaces"][0].get("this_session"))
         self.assertNotIn("this_session", out["workspaces"][1])
@@ -179,18 +230,26 @@ class ListTests(Base):
         os.environ["PWD"] = "/somewhere/b"
         self.assertTrue(self.call("cmux_list")["workspaces"][1].get("this_session"))
 
-    def test_cmux_gets_no_caller_workspace_and_is_quiet(self):
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+    def test_cmux_gets_no_caller_and_is_quiet(self):
+        self.in_cmux()
+        os.environ["CMUX_SURFACE_ID"] = "AAAAAAAA-0000-4000-8000-000000000000"
         self.call("cmux_list")
         first = self.calls()[0]
         first.pop("cwd")
-        self.assertEqual(first, {"argv": ["list-workspaces", "--json"], "ws": None, "sf": None, "quiet": "1"})
+        self.assertEqual(first, {"argv": ["workspace", "list", "--tree"], "json": True, "ws": None, "sf": None,
+                                 "term": None, "quiet": "1"})
+
+    def test_one_window(self):
+        self.write_json("windows.json", [{"id": WIN, "workspaces": [WS2], "workspace": WS2, "key_window": True}])
+        self.assertEqual([w["workspace"] for w in self.call("cmux_list", {"window": WIN})["workspaces"]], [WS2])
+        self.assertIn("no cmux window", self.refused("cmux_list", {"window": ident("win", 6)}))
+        self.assertIn("window must be", self.refused("cmux_list", {"window": "window:1"}))
 
     def test_refused_socket_access_says_what_to_do(self):
         open(os.path.join(self.t, "cmux.fail"), "w").close()
         msg = self.refused("cmux_list")
-        self.assertIn("Access denied", msg)
-        self.assertIn("choose password mode", msg)
+        self.assertIn("cmux workspace list failed: ERROR: Access denied", msg)
+        self.assertIn('"socketControlMode": "automation"', msg)
 
 
 class OpenTests(Base):
@@ -198,22 +257,20 @@ class OpenTests(Base):
         self.remote("my-org/demo")
         out = self.call("cmux_open", {"repo": "my-org/demo"})
         self.assertEqual((out["repo"], out["workspace"], out["cloned"], out["source"]),
-                         ("my-org/demo", "workspace:42", True, "github"))
+                         ("my-org/demo", WS_NEW, True, "github"))
         self.assertIn(out["color"], m.COLORS)
         path = os.path.join(self.ws, "demo")
         self.assertTrue(os.path.isdir(os.path.join(path, ".git")))
-        argv = [c["argv"] for c in self.calls()]
-        self.assertEqual(argv[0], ["new-workspace", "--name", "demo", "--cwd", os.path.realpath(path)])
-        self.assertEqual(argv[1], ["workspace-action", "--action", "set-color", "--color", out["color"],
-                                   "--workspace", "workspace:42"])
+        self.assertEqual(self.argv(), [["workspace", "create", "--name", "demo", "--cwd", os.path.realpath(path)],
+                                       ["workspace", WS_NEW, "update", "--color", out["color"]]])
 
     def test_command_comes_from_settings_and_existing_clone_is_reused(self):
         self.write_config(settings="command = cbox")
         self.remote("my-org/demo")
         self.call("cmux_open", {"repo": "my-org/demo"})
-        out = self.call("cmux_open", {"repo": "demo", "color": "teal"})
-        self.assertEqual((out["cloned"], out["color"]), (False, "Teal"))
-        self.assertEqual(self.calls()[-2]["argv"][-2:], ["--command", "cbox"])
+        out = self.call("cmux_open", {"repo": "demo", "color": "Cyan"})
+        self.assertEqual((out["cloned"], out["color"]), (False, "cyan"))
+        self.assertEqual(self.argv("workspace", "create")[-1][-2:], ["--shell", 'cbox; exec "${SHELL:-/bin/zsh}" -l'])
 
     def test_agent_cannot_pass_a_command(self):
         self.assertIn("does not take command", self.refused("cmux_open", {"repo": "my-org/demo", "command": "x"}))
@@ -221,8 +278,9 @@ class OpenTests(Base):
     def test_color_is_stable_and_validated(self):
         self.assertEqual(m.color_value("my-org/demo", None), m.color_value("My-Org/Demo", None))
         self.assertEqual(m.color_value(None, "#c0392b"), "#C0392B")
-        with self.assertRaises(m.Refused):
-            m.color_value(None, "red; rm -rf ~")
+        for bad in ("red; rm -rf ~", "Crimson", "--clear-color"):
+            with self.assertRaises(m.Refused):
+                m.color_value(None, bad)
 
     def test_refuses_repos_outside_the_patterns_and_odd_names(self):
         for repo in ["evil/demo", "my-org/../x", "my-org/-x", "my-org/demo.git", "my-org/a b", "my-org//x",
@@ -287,97 +345,76 @@ class OpenTests(Base):
 
 class WorkspaceToolTests(Base):
     def test_actions_map_to_fixed_cmux_commands(self):
-        self.call("cmux_select", {"workspace": "workspace:2"})
-        self.call("cmux_rename", {"workspace": "workspace:2", "title": "New name"})
-        self.call("cmux_color", {"workspace": "workspace:2", "color": "navy"})
-        self.call("cmux_color", {"workspace": "workspace:2", "color": None})
-        self.call("cmux_describe", {"workspace": "workspace:2", "description": "Ship it"})
-        self.call("cmux_describe", {"workspace": "workspace:2", "description": None})
-        self.call("cmux_pin", {"workspace": "workspace:2", "pinned": True})
-        self.call("cmux_move", {"workspace": "workspace:2", "index": 0})
-        w = ["--workspace", "workspace:2"]
-        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] not in ("list-workspaces", "list-windows")], [
-            ["select-workspace"] + w,
-            ["workspace-action", "--action", "rename", "--title", "New name"] + w,
-            ["workspace-action", "--action", "set-color", "--color", "Navy"] + w,
-            ["workspace-action", "--action", "clear-color"] + w,
-            ["workspace-action", "--action", "set-description", "--description", "Ship it"] + w,
-            ["workspace-action", "--action", "clear-description"] + w,
-            ["workspace-action", "--action", "pin"] + w,
-            ["reorder-workspace"] + w + ["--index", "0"]])
+        self.call("cmux_select", {"workspace": WS2})
+        self.call("cmux_rename", {"workspace": WS2, "title": "New name"})
+        self.call("cmux_color", {"workspace": WS2, "color": "blue"})
+        self.call("cmux_color", {"workspace": WS2, "color": None})
+        self.call("cmux_describe", {"workspace": WS2, "description": "Ship it"})
+        self.call("cmux_describe", {"workspace": WS2, "description": None})
+        self.call("cmux_pin", {"workspace": WS2, "pinned": True})
+        self.call("cmux_pin", {"workspace": WS2, "pinned": False})
+        self.call("cmux_move", {"workspace": WS2, "index": 0})
+        w = ["workspace", WS2]
+        self.assertEqual(self.changes(), [
+            w + ["focus"], w + ["rename", "New name"], w + ["update", "--color", "blue"], w + ["update", "--clear-color"],
+            w + ["update", "--description", "Ship it"], w + ["update", "--clear-description"], w + ["pin"],
+            w + ["unpin"], w + ["move", "--index", "0"]])
 
     def test_windows(self):
-        self.assertEqual(self.call("cmux_window_list")["windows"][0]["window"], "AAAAAAAA-0000-4000-8000-000000000001")
-        self.assertEqual(self.call("cmux_window_new"), {"window": "BBBBBBBB-0000-4000-8000-000000000002"})
-        win = "BBBBBBBB-0000-4000-8000-000000000002"
-        self.call("cmux_move", {"workspace": "workspace:2", "window": win})
-        self.call("cmux_list", {"window": win})
-        argv = [c["argv"] for c in self.calls()]
-        self.assertIn(["move-workspace-to-window", "--workspace", "workspace:2", "--window", win], argv)
-        self.assertIn(["list-workspaces", "--json", "--window", win], argv)
-        self.assertIn("window must be", self.refused("cmux_move", {"workspace": "workspace:2", "window": "--all"}))
-        self.assertIn("not both", self.refused("cmux_move", {"workspace": "workspace:2", "window": win, "index": 1}))
-        self.assertIn("index must be", self.refused("cmux_move", {"workspace": "workspace:2"}))
-
-    def test_own_workspace_is_found_in_a_window_behind_the_front_one(self):
-        front, back = "AAAAAAAA-0000-4000-8000-000000000001", "CCCCCCCC-0000-4000-8000-000000000003"
-        with open(os.path.join(self.t, "windows.json"), "w") as f:
-            json.dump([{"index": 0, "id": front}, {"index": 1, "id": back}], f)
-        with open(os.path.join(self.t, f"list-{front}.json"), "w") as f:
-            json.dump({"workspaces": [workspace("workspace:9", "Home", "/somewhere/home")]}, f)
-        with open(os.path.join(self.t, f"list-{back}.json"), "w") as f:
-            json.dump({"workspaces": [workspace("workspace:1", "Project A", "/somewhere/a", wid=OWN_ID)]}, f)
-        self.set_list([workspace("workspace:9", "Home", "/somewhere/home")])  # list-workspaces alone: the front window
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
-        self.assertEqual(self.call("cmux_log", {"message": "found"}), {"workspace": "workspace:1", "logged": "found"})
-        self.write_config(settings="allow = organize, close")
-        self.assertIn("own workspace", self.refused("cmux_close", {"workspace": "workspace:1"}))
+        self.write_json("windows.json", [{"id": WIN, "workspaces": [WS1, WS2], "workspace": WS2, "key_window": True}])
+        self.assertEqual(self.call("cmux_window_list")["windows"],
+                         [{"window": WIN, "workspaces": 2, "selected_workspace": WS2, "front": True}])
+        self.call("cmux_move", {"workspace": WS2, "window": WIN})
+        self.call("cmux_move", {"workspace": WS2, "window": "new"})
+        self.assertEqual(self.changes(), [["workspace", "move-to-window", "--target", WS2, "--window", WIN],
+                                          ["workspace", "move-to-new-window", "--target", WS2]])
+        self.assertIn("window must be", self.refused("cmux_move", {"workspace": WS2, "window": "--all"}))
+        self.assertIn("not both", self.refused("cmux_move", {"workspace": WS2, "window": WIN, "index": 1}))
+        self.assertIn("index must be", self.refused("cmux_move", {"workspace": WS2}))
 
     def test_move_refuses_pinned_workspaces(self):
-        self.set_list([workspace("workspace:1", "Project A", "/somewhere/a", wid=OWN_ID, pinned=True),
-                       workspace("workspace:2", "Project B", "/somewhere/b")])
-        self.assertIn("unpin it first", self.refused("cmux_move", {"workspace": "workspace:1", "index": 2}))
-        self.assertIn("unpin it first", self.refused("cmux_move", {"workspace": OWN_ID, "index": 2}))
-        self.assertFalse([c for c in self.calls() if c["argv"][0] == "reorder-workspace"])
-        self.call("cmux_move", {"workspace": "workspace:2", "index": 0})
-        self.assertEqual(self.calls()[-1]["argv"], ["reorder-workspace", "--workspace", "workspace:2", "--index", "0"])
+        self.set_list([workspace(WS1, "Project A", "/somewhere/a", key=OWN_ID, pinned=True),
+                       workspace(WS2, "Project B", "/somewhere/b")])
+        self.assertIn("unpin it first", self.refused("cmux_move", {"workspace": WS1, "index": 2}))
+        self.assertFalse(self.argv("workspace", WS1, "move"))
+        self.call("cmux_move", {"workspace": WS2, "index": 0})
+        self.assertEqual(self.calls()[-1]["argv"], ["workspace", WS2, "move", "--index", "0"])
 
     def test_arguments_are_checked(self):
-        for args in [{"workspace": "2"}, {"workspace": "workspace:2; ls"}, {"workspace": "--window"},
-                     {"workspace": "workspace:2", "title": "-x"}, {"workspace": "workspace:2", "title": "a\nb"},
-                     {"workspace": "workspace:2", "title": "x" * 101}, {"workspace": "workspace:2"}]:
+        for args in [{"workspace": "2"}, {"workspace": "workspace:2"}, {"workspace": WS2 + "; ls"},
+                     {"workspace": "--window"}, {"workspace": "focused"}, {"workspace": "name:Project B"},
+                     {"workspace": OWN_ID}, {"workspace": WS2, "title": "-x"}, {"workspace": WS2, "title": "a\nb"},
+                     {"workspace": WS2, "title": "x" * 101}, {"workspace": WS2}]:
             self.refused("cmux_rename", args)
-        self.refused("cmux_pin", {"workspace": "workspace:2", "pinned": "yes"})
+        self.refused("cmux_pin", {"workspace": WS2, "pinned": "yes"})
         for index in [-1, 1000, "0", True, 1.5]:
-            self.refused("cmux_move", {"workspace": "workspace:2", "index": index})
-        self.assertIn("does not take", self.refused("cmux_select", {"workspace": "workspace:2", "x": 1}))
+            self.refused("cmux_move", {"workspace": WS2, "index": index})
+        self.assertIn("does not take", self.refused("cmux_select", {"workspace": WS2, "x": 1}))
         self.assertEqual(self.calls(), [])
 
     def test_unsafe_cmux_commands_are_no_tools(self):
         names = {t["name"] for t in m.tool_specs(m.load_config())}
         for bad in ["cmux_send", "cmux_send_key", "cmux_read_screen", "cmux_close", "cmux_browser",
-                    "cmux_pane_focus", "cmux_pane_resize"]:
+                    "cmux_pane_focus", "cmux_pane_resize", "cmux_pr", "cmux_usage", "cmux_window_new"]:
             self.assertNotIn(bad, names)
         self.assertIn("unknown tool", self.refused("cmux_send", {"text": "rm -rf ~"}))
 
 
 class OwnWorkspaceTests(Base):
-    def test_notify_status_progress_target_this_session(self):
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+    def test_notify_status_progress_log_target_this_session(self):
+        self.in_cmux()
         self.call("cmux_notify", {"title": "Done", "body": "Tests pass"})
         self.call("cmux_status", {"value": "tests running"})
         self.call("cmux_status", {"value": None})
         self.call("cmux_progress", {"value": 0.5, "label": "build"})
         self.call("cmux_progress", {"value": None})
         self.call("cmux_log", {"message": "tests pass"})
-        own = ["--workspace", "workspace:1"]
-        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] not in ("list-workspaces", "list-windows")], [
-            ["notify", "--title", "Done", "--body", "Tests pass"] + own,
-            ["set-status", "agent", "tests running"] + own,
-            ["clear-status", "agent"] + own,
-            ["set-progress", "0.500", "--label", "build"] + own,
-            ["clear-progress"] + own,
-            ["log"] + own + ["tests pass"]])
+        own = ["workspace", WS1]
+        self.assertEqual(self.changes(), [
+            ["notify", "--title", "Done", "--body", "Tests pass", "--workspace", WS1],
+            own + ["status", "set", "agent", "tests running"], own + ["status", "clear", "agent"],
+            own + ["progress", "set", "0.500", "--label", "build"], own + ["progress", "clear"],
+            own + ["log", "append", "tests pass"]])
 
     def test_unknown_own_workspace_is_refused(self):
         self.assertIn("workspace is unknown", self.refused("cmux_notify", {"title": "x"}))
@@ -388,100 +425,95 @@ class OwnWorkspaceTests(Base):
         self.refused("cmux_log", {"message": "--level error"})
 
     def test_tab_rename_renames_the_own_tab(self):
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
-        os.environ["CMUX_SURFACE_ID"] = "surface:7"
-        self.assertEqual(self.call("cmux_tab_rename", {"title": "fix login"}), {"tab": "surface:7", "title": "fix login"})
-        self.assertEqual(self.calls()[-1]["argv"],
-                         ["rename-tab", "--workspace", "workspace:1", "--surface", "surface:7", "fix login"])
-        self.refused("cmux_tab_rename", {"title": "--title x"})
-        self.assertIn("not a pane this session opened", self.refused("cmux_tab_rename", {"title": "x", "pane": "surface:3"}))
-        os.environ.pop("CMUX_SURFACE_ID")
+        self.in_cmux()
+        self.assertEqual(self.call("cmux_tab_rename", {"title": "fix login"}), {"tab": OWN_TAB, "title": "fix login"})
+        self.assertEqual(self.changes(), [["tab", OWN_TAB, "rename", "fix login"]])
+        self.refused("cmux_tab_rename", {"title": "--name x"})
+        self.assertIn("not a pane this session opened", self.refused("cmux_tab_rename", {"title": "x", "pane": LEAD}))
+        os.environ.pop("CMUX_TUI_TERMINAL_ID")
         self.assertIn("pane is unknown", self.refused("cmux_tab_rename", {"title": "x"}))
 
-    def own_folder(self):
-        folder = os.path.realpath(os.path.join(self.t, "own"))
-        os.makedirs(folder, exist_ok=True)
-        subprocess.run(["git", "init", "-q", folder], check=True)
-        self.set_list([workspace("workspace:1", "Project A", folder, wid=OWN_ID),
-                       workspace("workspace:2", "Project B", "/somewhere/b")])
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
-        return folder
-
-    def test_todo_acts_on_the_own_checklist_and_never_clears_it(self):
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
+    def test_todo_acts_on_the_own_checklist_by_number_and_never_clears_it(self):
+        self.in_cmux()
+        self.write_json("checklist.json", [{"items": [
+            {"id": ident("chk", 1), "text": "user item", "origin": "user", "state": "todo"},
+            {"id": ident("chk", 2), "text": "write tests", "origin": "agent", "state": "todo"}]}])
         self.call("cmux_todo", {"action": "add", "text": "write tests"})
-        self.call("cmux_todo", {"action": "start", "item": 1})
-        self.call("cmux_todo", {"action": "check", "item": 1})
+        self.call("cmux_todo", {"action": "start", "item": 2})
+        self.call("cmux_todo", {"action": "check", "item": 2})
+        self.call("cmux_todo", {"action": "uncheck", "item": 2})
         self.call("cmux_todo", {"action": "rm", "item": 2})
-        self.assertEqual(self.call("cmux_todo", {"action": "list"})["todo"], "OK")
-        own = ["--workspace", "workspace:1"]
-        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] == "todo"], [
-            ["todo", "add", "--origin", "agent"] + own + ["--", "write tests"],
-            ["todo", "start"] + own + ["1"], ["todo", "check"] + own + ["1"], ["todo", "rm"] + own + ["2"],
-            ["todo", "list"] + own])
+        self.assertEqual(self.call("cmux_todo", {"action": "list"})["todo"],
+                         [{"item": 1, "text": "user item", "state": "todo"},
+                          {"item": 2, "text": "write tests", "state": "todo"}])
+        own, item = ["workspace", WS1, "checklist"], ident("chk", 2)
+        self.assertEqual(self.changes(), [
+            own + ["add", "write tests", "--origin", "agent"], own + ["update", item, "--state", "in_progress"],
+            own + ["update", item, "--state", "done"], own + ["update", item, "--state", "todo"],
+            own + ["remove", item]])
         self.assertIn("action must be one of", self.refused("cmux_todo", {"action": "clear"}))
         self.assertIn("item must be", self.refused("cmux_todo", {"action": "check", "item": 0}))
         self.assertIn("item must be", self.refused("cmux_todo", {"action": "check", "item": "1"}))
-        self.refused("cmux_todo", {"action": "add", "text": "--state completed"})
+        self.assertIn("there is no item 3", self.refused("cmux_todo", {"action": "check", "item": 3}))
+        self.refused("cmux_todo", {"action": "add", "text": "--state done"})
         self.refused("cmux_todo", {"action": "add", "text": "x", "item": 1})
 
-    def test_pr_runs_in_the_own_folder_with_a_number_only(self):
-        folder = self.own_folder()
-        self.call("cmux_pr", {"number": 12})
-        self.call("cmux_pr", {"number": None})
-        prs = [c for c in self.calls() if c["argv"][0] == "pr"]
-        self.assertEqual([c["argv"] for c in prs], [["pr", "12", "--workspace", "workspace:1"],
-                                                     ["pr", "clear", "--workspace", "workspace:1"]])
-        self.assertEqual(os.path.realpath(prs[0]["cwd"]), folder)
-        for bad in ["12", "https://example.com/x", 0, True]:
-            self.assertIn("number must be", self.refused("cmux_pr", {"number": bad}))
-
-    def test_flash_and_usage_stay_in_the_own_workspace(self):
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
-        os.environ["CMUX_SURFACE_ID"] = "surface:7"
+    def test_flash_takes_the_own_pane_or_an_opened_one(self):
+        self.in_cmux()
         self.call("cmux_flash")
-        self.call("cmux_usage")
-        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] in ("trigger-flash", "top")], [
-            ["trigger-flash", "--workspace", "workspace:1", "--surface", "surface:7"],
-            ["top", "--workspace", "workspace:1"]])
-        self.assertIn("not a pane this session opened", self.refused("cmux_flash", {"pane": "surface:3"}))
+        self.assertEqual(self.changes(), [["pane", "flash-focused", "--target", LEAD]])
+        self.assertIn("not a pane this session opened", self.refused("cmux_flash", {"pane": ident("pane", 3)}))
 
     def test_help_runs_only_cmux_help(self):
         self.write_config(settings="allow =")
         out = self.call("cmux_help")
         self.assertIn("cannot run these commands", out["note"])
         self.call("cmux_help", {"topic": "agents"})
-        self.assertEqual([c["argv"] for c in self.calls()], [["--help"], ["help", "agents"]])
-        for bad in ["send", "--help", "agents --x", 1]:
+        self.assertEqual(self.argv(), [["--help"], ["help", "agents"]])
+        for bad in ["send", "--help", "agents --x", "chief", 1]:
             self.assertIn("topic must be one of", self.refused("cmux_help", {"topic": bad}))
 
     def test_close_is_opt_in_and_never_the_own_workspace(self):
-        self.assertIn("unknown tool", self.refused("cmux_close", {"workspace": "workspace:2"}))
+        self.assertIn("unknown tool", self.refused("cmux_close", {"workspace": WS2}))
         self.write_config(settings="allow = organize, close")
         os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
-        self.assertIn("own workspace", self.refused("cmux_close", {"workspace": "workspace:1"}))
-        self.assertIn("own workspace", self.refused("cmux_close", {"workspace": OWN_ID}))
-        self.assertEqual(self.call("cmux_close", {"workspace": "workspace:2"}), {"closed": "workspace:2"})
-        self.assertEqual(self.calls()[-1]["argv"], ["close-workspace", "--workspace", "workspace:2"])
+        self.assertIn("own workspace", self.refused("cmux_close", {"workspace": WS1}))
+        self.assertEqual(self.call("cmux_close", {"workspace": WS2}), {"closed": WS2})
+        self.assertEqual(self.calls()[-1]["argv"], ["workspace", WS2, "close"])
 
 
-LEAD = "surface:7"
 PANES = """allow = organize, helpers
             max_panes = 2
             [commands]
             worker = cbox --worker
             shell = zsh"""
+P1, P2, P3, P4 = (new_id("pane", n) for n in range(1, 5))
+
+
+def leaf(pane):
+    return {"kind": "leaf", "pane_id": pane, "tab_ids": []}
+
+
+def split(n, direction, first, second, ratio=0.5):
+    return {"kind": "split", "split_id": ident("split", n), "direction": direction, "ratio": ratio,
+            "first": first, "second": second}
 
 
 class PaneTests(Base):
     def setUp(self):
         super().setUp()
         self.write_config(settings=PANES)
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
-        os.environ["CMUX_SURFACE_ID"] = LEAD
+        self.in_cmux()
 
-    def argv(self, cmd):
-        return [c["argv"] for c in self.calls() if c["argv"][0] == cmd]
+    def open(self, command="worker", **kw):
+        return self.call("cmux_pane_open", dict(command=command, **kw))["pane"]
+
+    def splits(self):
+        """(where, the pane split) of each pane split."""
+        return [(c[3], c[1]) for c in self.argv("pane") if c[2:3] == ["split"] and c[3] in ("--right", "--down")]
+
+    def set_layout(self, root):
+        self.write_json("layout.json", {"root": root, "screen_id": SCREEN})
 
     def test_off_unless_allowed_and_needs_commands(self):
         self.write_config()
@@ -495,273 +527,197 @@ class PaneTests(Base):
 
     def test_open_runs_only_a_named_command_next_to_the_own_pane(self):
         out = self.call("cmux_pane_open", {"command": "worker", "label": "fix-12"})
-        self.assertEqual(out, {"pane": "surface:100", "command": "worker", "label": "fix-12"})
-        self.assertEqual(self.argv("new-split"), [["new-split", "right", "--workspace", "workspace:1", "--surface",
-                                                   LEAD, "--command", "exec cbox --worker || exit"]])
-        self.assertEqual(self.argv("rename-tab"), [["rename-tab", "--workspace", "workspace:1", "--surface",
-                                                    "surface:100", "fix-12"]])
+        self.assertEqual(out, {"pane": P1, "command": "worker", "label": "fix-12"})
+        self.assertEqual(self.argv("pane", LEAD, "split"), [["pane", LEAD, "split", "--right", "--shell",
+                                                            "exec cbox --worker || exit"]])
+        self.assertEqual(self.argv("tab", new_id("tab", 1)), [["tab", new_id("tab", 1), "rename", "fix-12"]])
         self.assertIn("command must be one of: shell, worker", self.refused("cmux_pane_open", {"command": "rm -rf ~"}))
         self.assertIn("does not take", self.refused("cmux_pane_open", {"command": "worker", "cwd": "/"}))
         self.assertIn("does not take", self.refused("cmux_pane_open", {"command": "worker", "direction": "down"}))
 
-    def test_lead_keeps_full_height_and_half_the_width(self):
+    def test_lead_keeps_full_height(self):
         self.write_config(settings=PANES.replace("max_panes = 2", "max_panes = 4"))
-        a, b, c, d = (self.call("cmux_pane_open", {"command": "worker"})["pane"] for _ in range(4))
+        a, b, c, d = (self.open() for _ in range(4))
         # First right of the lead, then down in that column, always splitting the tallest pane.
-        self.assertEqual([(x[1], x[5]) for x in self.argv("new-split")],
-                         [("right", LEAD), ("down", a), ("down", a), ("down", b)])
-        self.assertEqual((a, b, c, d), ("surface:100", "surface:101", "surface:102", "surface:103"))
+        self.assertEqual(self.splits(), [("--right", LEAD), ("--down", a), ("--down", a), ("--down", b)])
+        self.assertEqual((a, b, c, d), (P1, P2, P3, P4))
         with open(os.path.join(self.t, "closed"), "a") as f:
             f.write(f"{a}\n{b}\n{c}\n{d}\n")
-        self.call("cmux_pane_open", {"command": "worker"})  # all gone: right of the lead again
-        self.assertEqual(self.argv("new-split")[-1][1:6:4], ["right", LEAD])
+        self.open()  # all gone: right of the lead again
+        self.assertEqual(self.splits()[-1], ("--right", LEAD))
 
-    def layout(self, lead_width, lead="surface:7"):
-        with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
-            json.dump({"container_frame": {"width": 1353.55, "height": 1052}, "panes": [
-                {"ref": "pane:1", "surface_refs": [lead], "cell_width_points": 8,
-                 "pixel_frame": {"width": lead_width, "x": 0}},
-                {"ref": "pane:2", "surface_refs": ["surface:100"], "cell_width_points": 8,
-                 "pixel_frame": {"width": 1353.55 - lead_width, "x": lead_width}},
-                {"ref": "pane:3", "dock_scope": "global", "surface_refs": []}]}, f)
-
-    def test_lead_is_widened_to_lead_width(self):
-        self.layout(676.3)
-        self.call("cmux_pane_open", {"command": "worker"})
-        self.assertEqual(self.argv("list-panes"), [["list-panes", "--workspace", "workspace:1", "--json"]])
-        # 60% of 1353.55 is 812.1: 135 points short.
-        self.assertEqual(self.argv("resize-pane"), [["resize-pane", "--workspace", "workspace:1", "--pane", "pane:1",
-                                                     "-R", "--amount", "135"]])
-
-    def test_lead_is_left_alone_when_wide_enough_or_unknown(self):
-        for case in ("wide", "less than a column", "not found", "no layout", "bad json"):
-            if case == "wide":
-                self.layout(900)
-            elif case == "less than a column":
-                self.layout(806)
-            elif case == "not found":
-                self.layout(676.3, lead="surface:55")
-            elif case == "no layout":
-                os.remove(os.path.join(self.t, "panes-layout.json"))
-            else:
-                with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
-                    f.write('{"panes": 3}')
-            p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-            self.assertEqual(self.argv("resize-pane"), [], case)
-            self.call("cmux_pane_close", {"pane": p})
-
-    def test_lead_width_setting(self):
+    def test_lead_gets_lead_width(self):
+        self.set_layout(split(1, "horizontal", leaf(LEAD), leaf(P1)))
+        self.open()
+        self.assertEqual(self.argv("pane", LEAD, "split", "ratio"),
+                         [["pane", LEAD, "split", "ratio", "set", "--split", ident("split", 1), "--ratio", "0.600"]])
         self.write_config(settings=PANES.replace("[commands]", "lead_width = 75\n            [commands]"))
-        self.layout(676.3)
-        self.call("cmux_pane_open", {"command": "worker"})
-        self.assertEqual(self.argv("resize-pane")[0][-1], "338")  # 75% of 1353.55 = 1015.2
+        self.open()
+        self.assertEqual(self.argv("pane", LEAD, "split", "ratio")[-1][-1], "0.750")
         for bad in ("49", "91", "wide"):
             self.write_config(settings=PANES.replace("[commands]", f"lead_width = {bad}\n            [commands]"))
             with self.assertRaises(m.Refused) as cm:
                 m.load_config()
             self.assertIn("lead_width must be a number from 50 to 90", str(cm.exception))
 
-    def test_two_columns_of_four_at_most(self):
+    def test_layout_of_others_is_left_alone(self):
+        other = ident("pane", 6)
+        for root in (split(1, "horizontal", leaf(LEAD), split(2, "vertical", leaf(P1), leaf(other))),  # not all ours
+                     split(1, "vertical", leaf(LEAD), leaf(P1)),  # below, not beside
+                     split(1, "horizontal", leaf(P1), leaf(LEAD)),  # the lead on the right
+                     {"kind": "split"}):
+            self.set_layout(root)
+            p = self.open()
+            self.call("cmux_pane_close", {"pane": p})
+        self.assertEqual(self.argv("pane", LEAD, "split", "ratio"), [])
+
+    def test_two_columns_of_four_at_most_take_a_third_each(self):
         self.write_config(settings=PANES.replace("max_panes = 2", "max_panes = 8"))
-        p = [self.call("cmux_pane_open", {"command": "worker"})["pane"] for _ in range(8)]
+        p = [self.open() for _ in range(4)]
+        col1 = split(3, "vertical", leaf(p[0]), split(4, "vertical", leaf(p[1]), leaf(p[2])))
+        self.set_layout(split(1, "horizontal", split(2, "horizontal", leaf(LEAD), leaf(new_id("pane", 5))), col1))
+        p += [self.open() for _ in range(4)]
         # Column 1 fills to four, then a second column opens right of the lead.
-        self.assertEqual([(x[1], x[5]) for x in self.argv("new-split")],
-                         [("right", LEAD), ("down", p[0]), ("down", p[0]), ("down", p[1]),
-                          ("right", LEAD), ("down", p[4]), ("down", p[4]), ("down", p[5])])
+        self.assertEqual(self.splits(), [("--right", LEAD), ("--down", p[0]), ("--down", p[0]), ("--down", p[1]),
+                                         ("--right", LEAD), ("--down", p[4]), ("--down", p[4]), ("--down", p[5])])
+        ratio = ["pane", LEAD, "split", "ratio", "set", "--split"]
+        self.assertEqual(self.argv("pane", LEAD, "split", "ratio")[-2:],
+                         [ratio + [ident("split", 2), "--ratio", "0.500"], ratio + [ident("split", 1), "--ratio", "0.667"]])
         self.assertIn("max_panes = 8", self.refused("cmux_pane_open", {"command": "worker"}))
         with open(os.path.join(self.t, "closed"), "a") as f:
             f.write(p[2] + "\n")  # a pane of column 1 ends: the next one goes there again
-        self.call("cmux_pane_open", {"command": "worker"})
-        self.assertEqual(self.argv("new-split")[-1][1:6:4], ["down", p[0]])
-
-    def test_two_columns_take_a_third_each(self):
-        self.write_config(settings=PANES.replace("max_panes = 2", "max_panes = 8"))
-        with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
-            json.dump({"container_frame": {"width": 1353.55}, "panes": [
-                {"ref": "pane:1", "surface_refs": [LEAD], "pixel_frame": {"width": 812.1, "x": 0}},
-                {"ref": "pane:6", "surface_refs": ["surface:104"], "pixel_frame": {"width": 270, "x": 812.1}},
-                {"ref": "pane:2", "surface_refs": ["surface:100"], "pixel_frame": {"width": 271.4, "x": 1082.1}}]}, f)
-        for _ in range(4):
-            self.call("cmux_pane_open", {"command": "worker"})
-        self.assertEqual(self.argv("resize-pane"), [])  # one column: the lead is wide enough
-        self.assertEqual(self.call("cmux_pane_open", {"command": "worker"})["pane"], "surface:104")
-        # A third of 1353.55 is 451.2: the lead gives 360 points, the column next to it gets 181.
-        # cmux only grows the pane it names: the lead shrinks by growing the pane across its border.
-        self.assertEqual(self.argv("resize-pane"), [
-            ["resize-pane", "--workspace", "workspace:1", "--pane", "pane:6", "-L", "--amount", "360"],
-            ["resize-pane", "--workspace", "workspace:1", "--pane", "pane:6", "-R", "--amount", "181"]])
+        self.open()
+        self.assertEqual(self.splits()[-1], ("--down", p[0]))
 
     def test_list_names_the_commands(self):
         self.assertEqual(self.call("cmux_pane_list")["commands"], ["shell", "worker"])
 
-    def test_send_key_read_close_act_on_own_panes(self):
-        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-        self.call("cmux_pane_send", {"pane": p, "text": "run the tests"})
-        self.call("cmux_pane_send", {"pane": p, "text": "no enter", "enter": False})
-        self.call("cmux_pane_key", {"pane": p, "key": "ctrl-c"})
-        self.assertEqual(self.call("cmux_pane_read", {"pane": p, "lines": 20})["screen"], f"screen of {p}")
-        target = ["--workspace", "workspace:1", "--surface", p]
-        self.assertEqual(self.argv("send"), [["send"] + target + ["run the tests"], ["send"] + target + ["no enter"]])
-        self.assertEqual(self.argv("send-key"), [["send-key"] + target + ["enter"], ["send-key"] + target + ["ctrl-c"]])
-        self.assertIn(["read-screen"] + target + ["--lines", "20"], self.argv("read-screen"))
-        self.assertEqual(self.call("cmux_pane_close", {"pane": p}), {"closed": p})
-        self.assertEqual(self.argv("close-surface"), [["close-surface"] + target + ["--force"]])
-        self.assertEqual(self.call("cmux_pane_list")["panes"], [])
-
-    # The exact cmux argv of every pane tool, checked against the cmux CLI source
-    # (docs/cmux-cli-check.md has the matching checklist for a real cmux).
+    # The exact cmux argv of every pane tool (docs/cmux-cli-check.md has the
+    # matching checklist for a real cmux).
     def test_exact_cmux_argv_per_pane_tool(self):
-        p = self.call("cmux_pane_open", {"command": "shell"})["pane"]
-        self.assertEqual(self.argv("new-split"), [["new-split", "right", "--workspace", "workspace:1", "--surface",
-                                                   LEAD, "--command", "exec zsh || exit"]])
-        self.assertEqual(self.argv("rename-tab"), [])  # no label, no rename
-        target = ["--workspace", "workspace:1", "--surface", p]
+        p = self.open("shell")
+        term, tab = new_id("term", 1), new_id("tab", 1)
+        self.assertEqual([a for a in self.argv("tab") if "rename" in a], [])  # no label, no rename
         self.call("cmux_pane_list")
-        self.assertEqual(self.argv("read-screen"), [["read-screen"] + target + ["--lines", "1"]])  # still there?
+        self.assertEqual(self.argv("pane", p, "show"), [["pane", p, "show"]])  # still there?
+        self.call("cmux_pane_send", {"pane": p, "text": "run the tests"})
         self.assertEqual(m.KEYS, {"enter": "enter", "escape": "escape", "tab": "tab", "up": "up", "down": "down",
-                                  "ctrl-c": "ctrl-c"})
+                                  "ctrl-c": "ctrl+c"})
         for key in m.KEYS:
             self.call("cmux_pane_key", {"pane": p, "key": key})
-        self.assertEqual(self.argv("send-key"), [["send-key"] + target + [k] for k in m.KEYS.values()])
+        self.assertEqual(self.call("cmux_pane_read", {"pane": p, "lines": 20})["screen"], f"screen of {term}")
         self.call("cmux_pane_read", {"pane": p})
-        self.assertEqual(self.argv("read-screen")[-1], ["read-screen"] + target + ["--lines", "50"])
-        self.call("cmux_pane_close", {"pane": p})
-        self.assertEqual(self.argv("close-surface"), [["close-surface"] + target + ["--force"]])
-        # No --force on send or send-key: cmux then refuses to type into an agent's half-written prompt.
-        self.assertFalse([c for c in self.calls() if c["argv"][0] in ("send", "send-key") and "--force" in c["argv"]])
-        # No default targets: cmux gets neither the caller's workspace nor its pane.
-        self.assertEqual({(c["ws"], c["sf"]) for c in self.calls()}, {(None, None)})
-
-    def column_layout(self, top="surface:100", bottom="surface:101"):
-        """The lead on the left, full height; two panes stacked right of it."""
-        with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
-            json.dump({"container_frame": {"width": 1353.55, "height": 1052}, "panes": [
-                {"ref": "pane:1", "surface_refs": [LEAD], "pixel_frame": {"x": 0, "y": 0, "width": 812.1, "height": 1052}},
-                {"ref": "pane:2", "surface_refs": [top], "pixel_frame": {"x": 813.1, "y": 0, "width": 540.4, "height": 525}},
-                {"ref": "pane:4", "surface_refs": [bottom], "pixel_frame": {"x": 813.1, "y": 526, "width": 540.4, "height": 526}},
-                {"ref": "pane:9", "dock_scope": "global", "surface_refs": []}]}, f)
+        self.call("cmux_tab_rename", {"pane": p, "title": "b"})
+        self.call("cmux_pane_focus", {"pane": p})
+        self.assertEqual(self.call("cmux_pane_close", {"pane": p}), {"closed": p})
+        t = ["terminal", term]
+        self.assertEqual([a for a in self.changes() if a[:2] != ["pane", LEAD]], [
+            t + ["send", "--text", "run the tests", "--wait", "none"],
+            *[t + ["keys", k] for k in m.KEYS.values()],
+            t + ["screen", "read", "--lines", "20"], t + ["screen", "read", "--lines", "50"],
+            ["tab", tab, "rename", "b"], ["pane", p, "focus"], ["pane", p, "close"], t + ["close"]])
+        self.assertEqual(self.call("cmux_pane_list")["panes"], [])
+        # No --force: cmux then refuses to type into an agent that waits on a question.
+        self.assertFalse([c for c in self.calls() if "--force" in c["argv"]])
+        # No default targets: cmux gets neither the caller's workspace nor its terminal.
+        self.assertEqual({(c["ws"], c["sf"], c["term"]) for c in self.calls()}, {(None, None, None)})
 
     def test_swap_takes_two_own_panes(self):
-        self.column_layout()
-        a = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-        b = self.call("cmux_pane_open", {"command": "worker"})["pane"]
+        a, b = self.open(), self.open()
         self.assertEqual(self.call("cmux_pane_swap", {"pane": a, "with": b}), {"swapped": [a, b]})
-        self.assertEqual(self.argv("swap-pane"), [["swap-pane", "--workspace", "workspace:1", "--pane", "pane:2",
-                                                   "--target-pane", "pane:4", "--focus", "false"]])
+        self.assertEqual(self.changes()[-1], ["pane", a, "swap", "--other-workspace", WS1, "--other-screen", SCREEN,
+                                              "--other-pane", b])
         self.assertIn("not a pane this session opened", self.refused("cmux_pane_swap", {"pane": a, "with": LEAD}))
         self.assertIn("another pane", self.refused("cmux_pane_swap", {"pane": a, "with": a}))
 
-    def test_focus_acts_on_the_cmux_pane_of_own_panes(self):
-        self.column_layout()
-        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-        self.assertEqual(self.call("cmux_pane_focus", {"pane": p}), {"pane": p, "focused": True})
-        self.assertEqual(self.argv("focus-pane"), [["focus-pane", "--workspace", "workspace:1", "--pane", "pane:2"]])
-        self.assertIn("not a pane this session opened", self.refused("cmux_pane_focus", {"pane": LEAD}))
-        os.environ["CMUX_SURFACE_ID"] = "surface:8"  # another session, same workspace
-        self.assertIn("not a pane this session opened", self.refused("cmux_pane_focus", {"pane": p}))
-        os.environ["CMUX_SURFACE_ID"] = LEAD
-        os.remove(os.path.join(self.t, "panes-layout.json"))
-        self.assertIn("no pane list", self.refused("cmux_pane_focus", {"pane": p}))
-        self.column_layout(top="surface:55")  # cmux does not show the pane
-        self.assertIn("does not show surface:100", self.refused("cmux_pane_focus", {"pane": p}))
-
-    # cmux only grows the pane it names: -L/-U on a pane right of or below a divider,
-    # -R/-D on one left of or above it. Shrinking grows the pane across the border.
-    def test_resize_grows_or_shrinks_through_the_border_cmux_can_move(self):
-        self.column_layout()
-        top, bottom = (self.call("cmux_pane_open", {"command": "worker"})["pane"] for _ in range(2))
-        self.assertEqual((top, bottom), ("surface:100", "surface:101"))
-        n = len(self.argv("resize-pane"))
-        out = self.call("cmux_pane_resize", {"pane": top, "size": "wider"})
-        self.assertEqual(out, {"pane": top, "size": "wider", "amount": 100, "width": 540})
-        for pane, size in [(top, "narrower"), (top, "taller"), (top, "shorter"), (bottom, "shorter"),
-                           (bottom, "taller")]:
-            self.call("cmux_pane_resize", {"pane": pane, "size": size, "amount": 40})
-        ws = ["resize-pane", "--workspace", "workspace:1", "--pane"]
-        self.assertEqual(self.argv("resize-pane")[n:], [
-            ws + ["pane:2", "-L", "--amount", "100"],  # wider: its left border moves left
-            ws + ["pane:1", "-R", "--amount", "40"],   # narrower: the lead grows to the right
-            ws + ["pane:2", "-D", "--amount", "40"],   # taller: no top border, so the bottom one moves down
-            ws + ["pane:4", "-U", "--amount", "40"],   # shorter: the pane below grows up
-            ws + ["pane:2", "-D", "--amount", "40"],   # the lower pane shorter: the one above grows down
-            ws + ["pane:4", "-U", "--amount", "40"]])  # the lower pane taller: its top border moves up
+    def test_resize_moves_the_divider_next_to_the_pane(self):
+        top, bottom = self.open(), self.open()
+        self.set_layout(split(1, "horizontal", leaf(LEAD), split(2, "vertical", leaf(top), leaf(bottom), 0.5), 0.6))
+        self.assertEqual(self.call("cmux_pane_resize", {"pane": top, "size": "wider"}),
+                         {"pane": top, "size": "wider", "share": 50})
+        for pane, size in [(top, "narrower"), (top, "taller"), (top, "shorter"), (bottom, "taller"),
+                           (bottom, "shorter")]:
+            self.call("cmux_pane_resize", {"pane": pane, "size": size, "amount": 20})
+        s1, s2 = ["--split", ident("split", 1), "--ratio"], ["--split", ident("split", 2), "--ratio"]
+        self.assertEqual([a[-4:] for a in self.argv("pane") if a[2:4] == ["split", "ratio"]][-6:], [
+            s1 + ["0.500"],  # wider: the lead gives 10 of its 60
+            s1 + ["0.800"],  # narrower: the lead takes 20
+            s2 + ["0.700"],  # taller: the top pane takes 20 from the one below
+            s2 + ["0.300"],
+            s2 + ["0.300"],  # the lower pane taller: the divider moves up
+            s2 + ["0.700"]])
+        self.write_json("layout.json", {"root": split(1, "horizontal", leaf(LEAD), leaf(top), 0.85)})
+        self.assertEqual(self.call("cmux_pane_resize", {"pane": top, "size": "narrower", "amount": 40})["share"], 10)
 
     def test_resize_never_gives_space_to_others(self):
-        self.column_layout(bottom="surface:555")  # the pane below is another session's
-        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-        n = len(self.argv("resize-pane"))
-        for size in ("shorter", "taller"):  # the border between them moves either way
+        p = self.open()
+        self.set_layout(split(1, "horizontal", leaf(LEAD), split(2, "vertical", leaf(p), leaf(ident("pane", 6)))))
+        n = len(self.calls())
+        for size in ("shorter", "taller"):  # the divider between them moves either way
             self.assertIn("not this session's", self.refused("cmux_pane_resize", {"pane": p, "size": size}))
         for args in [{"pane": p, "size": "sideways"}, {"pane": p}, {"pane": p, "size": "wider", "amount": 0},
-                     {"pane": p, "size": "wider", "amount": 2001}, {"pane": p, "size": "wider", "amount": "5"},
+                     {"pane": p, "size": "wider", "amount": 41}, {"pane": p, "size": "wider", "amount": "5"},
                      {"pane": p, "direction": "left"}]:
             self.refused("cmux_pane_resize", args)
         self.assertIn("not a pane this session opened", self.refused("cmux_pane_resize", {"pane": LEAD, "size": "wider"}))
-        with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
-            json.dump({"panes": [{"ref": "pane:2", "surface_refs": [p],
-                                  "pixel_frame": {"x": 0, "y": 0, "width": 900, "height": 700}}]}, f)
-        self.assertIn("no border to move", self.refused("cmux_pane_resize", {"pane": p, "size": "wider"}))
-        self.assertEqual(len(self.argv("resize-pane")), n)
-
-    def test_send_refuses_what_cmux_would_type_as_keys(self):
-        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-        n = len(self.calls())
-        for text in ["printf 'a\\nb'", "a\\rb", "a\\tb"]:
-            self.assertIn("cmux types them as Enter or Tab", self.refused("cmux_pane_send", {"pane": p, "text": text}))
-        self.assertEqual(len(self.calls()), n)
-        self.call("cmux_pane_send", {"pane": p, "text": "dir C:\\Users"})  # other backslashes pass
-        self.assertEqual(self.argv("send")[-1][-1], "dir C:\\Users")
-
-    def test_tab_rename_of_an_own_pane_keeps_the_label(self):
-        ref = self.call("cmux_pane_open", {"command": "worker", "label": "a"})["pane"]
-        self.call("cmux_tab_rename", {"title": "b", "pane": ref})
-        self.assertEqual(self.argv("rename-tab")[-1], ["rename-tab", "--workspace", "workspace:1", "--surface", ref, "b"])
-        self.assertEqual(self.call("cmux_pane_list")["panes"][0]["label"], "b")
-        os.environ["CMUX_SURFACE_ID"] = "surface:8"
-        self.assertIn("not a pane this session opened", self.refused("cmux_tab_rename", {"title": "x", "pane": ref}))
+        self.set_layout(leaf(p))
+        self.assertIn("no divider to move", self.refused("cmux_pane_resize", {"pane": p, "size": "wider"}))
+        self.assertFalse([c for c in self.calls()[n:] if c["argv"][2:4] == ["split", "ratio"]])
 
     def test_close_of_a_pane_that_is_already_gone(self):
-        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
+        p = self.open()
         with open(os.path.join(self.t, "closed"), "a") as f:
             f.write(p + "\n")
         self.assertEqual(self.call("cmux_pane_close", {"pane": p}), {"closed": p})
         self.assertEqual(self.call("cmux_pane_list")["panes"], [])
 
     def test_arguments_are_checked(self):
-        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
+        p = self.open()
         n = len(self.calls())
         for tool, args in [("cmux_pane_send", {"pane": p, "text": "a\nb"}),
                            ("cmux_pane_send", {"pane": p, "text": "\x1b[A"}),
+                           ("cmux_pane_send", {"pane": p, "text": "--force"}),
                            ("cmux_pane_send", {"pane": p, "text": "x" * 4001}),
-                           ("cmux_pane_send", {"pane": p, "text": "x", "enter": "yes"}),
+                           ("cmux_pane_send", {"pane": p, "text": "x", "enter": False}),
                            ("cmux_pane_key", {"pane": p, "key": "ctrl-d"}),
                            ("cmux_pane_read", {"pane": p, "lines": 201}),
-                           ("cmux_pane_read", {"pane": "surface:1; ls"})]:
+                           ("cmux_pane_read", {"pane": "surface:1"}),
+                           ("cmux_pane_read", {"pane": "caller"}),
+                           ("cmux_pane_read", {"pane": p + "; ls"})]:
             self.refused(tool, args)
         self.assertEqual(len(self.calls()), n)
+        self.call("cmux_pane_send", {"pane": p, "text": "printf 'a\\nb'"})  # cmux types a backslash as it is
+        self.assertEqual(self.calls()[-1]["argv"][-3], "printf 'a\\nb'")
 
     def test_other_panes_are_out_of_reach(self):
-        p = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-        os.environ["CMUX_SURFACE_ID"] = "surface:8"  # another session, same workspace
+        p = self.open()
+        os.environ["CMUX_TUI_TERMINAL_ID"] = ident("term", 8)  # another session, same workspace
         for tool, args in [("cmux_pane_send", {"pane": p, "text": "x"}), ("cmux_pane_read", {"pane": p}),
-                           ("cmux_pane_key", {"pane": p, "key": "enter"}), ("cmux_pane_close", {"pane": p})]:
+                           ("cmux_pane_key", {"pane": p, "key": "enter"}), ("cmux_pane_close", {"pane": p}),
+                           ("cmux_pane_focus", {"pane": p}), ("cmux_tab_rename", {"pane": p, "title": "x"})]:
             self.assertIn("not a pane this session opened", self.refused(tool, args))
         self.assertIn("not a pane this session opened", self.refused("cmux_pane_read", {"pane": LEAD}))
         self.assertEqual(self.call("cmux_pane_list")["panes"], [])
-        del os.environ["CMUX_SURFACE_ID"]
+        del os.environ["CMUX_TUI_TERMINAL_ID"]
         self.assertIn("pane is unknown", self.refused("cmux_pane_read", {"pane": p}))
         self.assertIn("pane is unknown", self.refused("cmux_pane_open", {"command": "worker"}))
-        os.environ["CMUX_SURFACE_ID"] = LEAD  # the same terminal again, e.g. a restarted lead
+        os.environ["CMUX_TUI_TERMINAL_ID"] = OWN_TERM  # the same terminal again, e.g. a restarted lead
         self.assertEqual([x["pane"] for x in self.call("cmux_pane_list")["panes"]], [p])
 
     def test_limit_counts_panes_that_still_exist(self):
-        a = self.call("cmux_pane_open", {"command": "worker"})["pane"]
-        self.call("cmux_pane_open", {"command": "shell"})
+        a = self.open()
+        self.open("shell")
         self.assertIn("max_panes = 2", self.refused("cmux_pane_open", {"command": "worker"}))
         with open(os.path.join(self.t, "closed"), "a") as f:
             f.write(a + "\n")  # its command ended: cmux closed it
-        self.call("cmux_pane_open", {"command": "worker"})
+        self.open()
         self.assertEqual(self.call("cmux_pane_list")["open"], 2)
+
+    def test_records_of_old_cmux_are_dropped(self):
+        os.makedirs(os.path.join(self.t, "state", "cmux-safe-mcp"))
+        self.write_json(os.path.join("state", "cmux-safe-mcp", "panes.json"), {
+            "surface:100": {"owner": "surface:7", "workspace": "workspace:1"}})
+        self.assertEqual(self.call("cmux_pane_list")["open"], 0)
 
     def test_settings_problems(self):
         for settings, want in [("allow = helpers\nmax_panes = 0\n[commands]\nw = x", "max_panes must be"),
@@ -788,13 +744,8 @@ class ShowTests(Base):
         os.symlink(os.path.join(self.t, "secret.md"), os.path.join(self.folder, "link.md"))
         with open(os.path.join(self.folder, "notes.txt"), "w") as f:
             f.write("x\n")
-        self.set_list([workspace("workspace:1", "Project A", self.folder, wid=OWN_ID),
-                       workspace("workspace:2", "Project B", "/somewhere/b")])
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
-        os.environ["CMUX_SURFACE_ID"] = "surface:7"
-
-    def argv(self, cmd):
-        return [c["argv"] for c in self.calls() if c["argv"][0] == cmd]
+        self.own_terminal(self.folder)
+        self.in_cmux()
 
     def test_off_below_show(self):
         self.write_config()
@@ -802,100 +753,106 @@ class ShowTests(Base):
 
     def test_markdown_from_the_own_folder_only(self):
         self.assertEqual(self.call("cmux_show", {"file": "docs/plan.md"}), {"shown": "docs/plan.md"})
-        self.assertEqual(self.argv("markdown"), [["markdown", "open", os.path.join(self.folder, "docs", "plan.md"),
-                                                  "--workspace", "workspace:1", "--surface", "surface:7",
-                                                  "--direction", "right"]])
+        self.assertEqual(self.argv("browser"), [["browser", "open-markdown-file", "--target", LEAD, "--path",
+                                                 os.path.join(self.folder, "docs", "plan.md")]])
         for bad in ["../secret.md", "link.md", os.path.join(self.t, "secret.md"), "notes.txt", "nope.md"]:
             self.refused("cmux_show", {"file": bad})
-        self.assertEqual(len(self.argv("markdown")), 1)
+        self.assertEqual(len(self.argv("browser")), 1)
         self.assertIn("either file", self.refused("cmux_show", {}))
-        self.assertIn("either file", self.refused("cmux_show", {"file": "docs/plan.md", "diff": "staged"}))
+        self.assertIn("either file", self.refused("cmux_show", {"file": "docs/plan.md", "diff": True}))
+        self.assertIn("diff must be true", self.refused("cmux_show", {"diff": "staged"}))
 
-    def test_diff_runs_in_the_own_folder_without_urls(self):
-        self.call("cmux_show", {"diff": "staged"})
-        self.call("cmux_show", {"diff": "branch", "base": "origin/main", "title": "my change"})
-        own = ["--cwd", self.folder, "--workspace", "workspace:1", "--surface", "surface:7", "--no-focus"]
-        self.assertEqual(self.argv("diff"), [["diff", "--source", "staged"] + own,
-                                             ["diff", "--source", "branch"] + own +
-                                             ["--base", "origin/main", "--title", "my change"]])
-        for args in [{"diff": "https://example.com/x.patch"}, {"diff": "branch", "base": "--output=/tmp/x"},
-                     {"diff": "branch", "base": "a..b"}, {"diff": "staged", "base": "main"},
-                     {"diff": "branch", "base": "a b"}]:
-            self.refused("cmux_show", args)
-        self.assertEqual(len(self.argv("diff")), 2)
+    def test_diff_viewer_of_the_own_folder(self):
+        self.assertEqual(self.call("cmux_show", {"diff": True}), {"shown": "diff", "repo": m.tilde(self.folder)})
+        self.assertEqual(self.argv("browser"), [["browser", "open-diff-viewer", "--target", LEAD, "--path", self.folder]])
+
+    def test_without_its_terminal_the_viewer_opens_where_cmux_puts_it(self):
+        os.environ.pop("CMUX_TUI_TERMINAL_ID")
+        self.set_list([workspace(WS1, "Project A", self.folder, key=OWN_ID)])
+        self.call("cmux_show", {"diff": True})
+        self.assertEqual(self.argv("browser"), [["browser", "open-diff-viewer", "--path", self.folder]])
 
     def test_comments_of_the_own_repo(self):
-        self.call("cmux_comments")
-        self.call("cmux_comments", {"all": True})
-        self.assertEqual(self.argv("comments"), [["comments", "list", "--repo", self.folder],
-                                                 ["comments", "list", "--repo", self.folder, "--all"]])
+        self.assertEqual(self.call("cmux_comments"), {"comments": [{"filePath": "a.py", "message": "why?"}]})
+        self.assertEqual(self.argv("git"), [["git", "comments", "list", "--root", self.folder]])
 
     def test_repo_picks_a_git_repo_inside_a_folder_of_repos(self):
         apps = os.path.realpath(os.path.join(self.t, "apps"))
         os.makedirs(os.path.join(apps, "notes"))
         subprocess.run(["git", "init", "-q", os.path.join(apps, "my-app")], check=True)
         subprocess.run(["git", "init", "-q", os.path.join(self.t, "elsewhere")], check=True)
-        self.set_list([workspace("workspace:1", "Apps", apps, wid=OWN_ID)])
+        self.own_terminal(apps)
         self.assertIn("is not a git repo: give repo", self.refused("cmux_comments"))
         self.call("cmux_comments", {"repo": "my-app"})
-        self.call("cmux_show", {"diff": "staged", "repo": "my-app/"})
-        self.assertEqual(self.argv("comments")[-1], ["comments", "list", "--repo", os.path.join(apps, "my-app")])
-        self.assertEqual(self.argv("diff")[-1][:5], ["diff", "--source", "staged", "--cwd", os.path.join(apps, "my-app")])
+        self.call("cmux_show", {"diff": True, "repo": "my-app/"})
+        self.assertEqual(self.argv("git")[-1], ["git", "comments", "list", "--root", os.path.join(apps, "my-app")])
+        self.assertEqual(self.argv("browser")[-1][-1], os.path.join(apps, "my-app"))
         for bad in ["notes", "../elsewhere", os.path.join(self.t, "elsewhere"), "nope", ""]:
             self.assertIn("repo must be", self.refused("cmux_comments", {"repo": bad}), bad)
         self.assertIn("repo is for diff", self.refused("cmux_show", {"file": "x.md", "repo": "my-app"}))
 
     def test_unknown_folder_is_refused(self):
-        self.set_list([workspace("workspace:1", "Project A", None, wid=OWN_ID)])
+        os.environ.pop("CMUX_TUI_TERMINAL_ID")
+        self.set_list([workspace(WS1, "Project A", None, key=OWN_ID)])
         self.assertIn("no folder", self.refused("cmux_comments"))
+
+
+AGENTS = [{"name": "alpha", "terminal": ident("term", 2), "harness": "claude", "status": "idle",
+           "workspace_id": WS2, "workspace": "Project B", "title": "fix", "last_reply": "SECRET reply"},
+          {"name": None, "terminal": ident("term", 3), "harness": "codex", "status": "working",
+           "workspace_id": WS2, "workspace": "Project B", "title": "docs", "last_reply": "SECRET reply"}]
 
 
 class TrustTests(Base):
     def setUp(self):
         super().setUp()
         self.write_config(settings="allow = terminals messages web history programs")
-        os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
-        os.environ["CMUX_SURFACE_ID"] = "surface:7"
-
-    def argv(self, cmd):
-        return [c["argv"] for c in self.calls() if c["argv"][0] == cmd]
+        self.in_cmux()
 
     def test_each_tool_needs_its_permission(self):
         self.write_config(settings="allow = web")
         names = {t["name"] for t in m.tool_specs(m.load_config())}
         self.assertEqual({n for n in names if m.TOOL_PERMISSIONS[n]}, {"cmux_browser_open"})
-        self.assertIn("unknown tool", self.refused("cmux_screen_read", {"workspace": "workspace:2"}))
+        self.assertIn("unknown tool", self.refused("cmux_screen_read", {"workspace": WS2}))
 
     def test_screen_read_reads_one_or_every_terminal(self):
-        with open(os.path.join(self.t, "panes-layout.json"), "w") as f:
-            json.dump({"panes": [{"ref": "pane:1", "surface_refs": ["surface:20", "surface:21"]},
-                                 {"ref": "pane:2", "surface_refs": ["bogus"]}]}, f)
-        out = self.call("cmux_screen_read", {"workspace": "workspace:2"})
-        self.assertEqual(out["screens"], {"surface:20": "screen of surface:20", "surface:21": "screen of surface:21"})
-        self.call("cmux_screen_read", {"workspace": "workspace:2", "surface": "surface:5", "lines": 10})
-        self.assertEqual(self.argv("read-screen")[-1],
-                         ["read-screen", "--workspace", "workspace:2", "--surface", "surface:5", "--lines", "10"])
-        self.refused("cmux_screen_read", {"workspace": "workspace:2", "lines": 500})
-        self.refused("cmux_screen_read", {"workspace": "workspace:2", "surface": "--selection"})
+        self.write_json("terminal-list.json", [{"id": ident("term", 2)}, {"id": ident("term", 3)}, {"id": "bogus"}])
+        out = self.call("cmux_screen_read", {"workspace": WS2})
+        self.assertEqual(out["screens"], {ident("term", 2): "screen of " + ident("term", 2),
+                                          ident("term", 3): "screen of " + ident("term", 3)})
+        self.assertEqual(self.argv("terminal", "list"), [["terminal", "list", "--workspace", WS2]])
+        self.call("cmux_screen_read", {"workspace": WS2, "terminal": ident("term", 5), "lines": 10})
+        self.assertEqual(self.calls()[-1]["argv"], ["terminal", ident("term", 5), "screen", "read", "--lines", "10"])
+        self.refused("cmux_screen_read", {"workspace": WS2, "lines": 500})
+        self.refused("cmux_screen_read", {"workspace": WS2, "terminal": "--selection"})
 
     def test_screenshot_comes_back_as_an_image_and_leaves_no_file(self):
         out = self.call("cmux_screenshot")
         self.assertEqual(out["_image"], ("image/png", "UE5HREFUQQ=="))
-        path = self.argv("shot")[0][-1]
+        path = self.argv("window", "screenshot")[0][-1]
         self.assertFalse(os.path.exists(path))
 
-    def test_messages_go_to_a_workspace_with_the_sender_title(self):
-        self.call("cmux_agent_message", {"workspace": "workspace:2", "text": "tests pass on dev"})
+    def test_messages_go_to_the_agent_of_a_workspace_with_the_sender_title(self):
+        self.write_json("agents.json", AGENTS[:1])
+        self.assertEqual(self.call("cmux_agent_message", {"workspace": WS2, "text": "tests pass on dev"})["to"], "alpha")
+        self.write_json("agents.json", AGENTS)
+        self.assertIn("several agents run there — give agent, one of: alpha (claude), " + ident("term", 3) + " (codex)",
+                      self.refused("cmux_agent_message", {"workspace": WS2, "text": "x"}))
+        self.call("cmux_agent_message", {"workspace": WS2, "text": "x", "agent": ident("term", 3)})
+        self.assertIn("no such agent", self.refused("cmux_agent_message", {"workspace": WS2, "text": "x",
+                                                                           "agent": "beta"}))
+        self.assertIn("no agent runs in", self.refused("cmux_agent_message", {"workspace": WS1, "text": "x"}))
         self.call("cmux_agent_inbox", {"mark_read": True})
         self.assertEqual(self.argv("agent"), [
-            ["agent", "message", "workspace:2", "--from", "Project A", "--", "tests pass on dev"],
-            ["agent", "inbox", "--surface", "surface:7", "--mark-read"]])
-        self.refused("cmux_agent_message", {"workspace": "workspace:2", "text": "-"})
+            ["agent", "message", "alpha", "--from", "Project A", "--", "tests pass on dev"],
+            ["agent", "message", ident("term", 3), "--from", "Project A", "--", "x"],
+            ["agent", "inbox", OWN_TERM, "--ack"]])
+        for bad in [{"workspace": WS2, "text": "-"}, {"workspace": WS2, "text": "x", "agent": "--all"}]:
+            self.refused("cmux_agent_message", bad)
 
     def test_browser_opens_only_web_addresses(self):
         self.call("cmux_browser_open", {"url": "https://example.com/a?b=c"})
-        self.assertEqual(self.argv("browser"), [["browser", "open", "https://example.com/a?b=c", "--workspace",
-                                                 "workspace:1", "--focus", "false"]])
+        self.assertEqual(self.argv("browser"), [["browser", "open", "https://example.com/a?b=c", "--workspace", WS1]])
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://a b", "--help", "surface:3"]:
             self.refused("cmux_browser_open", {"url": bad})
 
@@ -903,13 +860,17 @@ class TrustTests(Base):
         self.call("cmux_history")
         self.call("cmux_history", {"query": "deploy", "limit": 5})
         self.call("cmux_activity", {"kind": "notifications"})
-        argv = [c["argv"] for c in self.calls()]
-        self.assertIn(["vault", "sessions", "--limit", "20"], argv)
-        self.assertIn(["vault", "search", "deploy", "--limit", "5"], argv)
-        self.assertIn(["list-notifications"], argv)
-        self.assertEqual(self.call("cmux_activity", {"kind": "events"}), {"events": '{"seq": 1}'})
+        self.assertEqual(self.argv("agent") + self.argv("notification"), [
+            ["agent", "ls", "--all"], ["agent", "search", "deploy", "-n", "5"],
+            ["notification", "list", "--limit", "100"]])
+        self.assertEqual(self.call("cmux_activity", {"kind": "events"})["events"].splitlines()[0], '{"seq": 1}')
+        self.write_json("agents.json", AGENTS)
+        out = self.call("cmux_activity", {"kind": "agents"})
+        self.assertEqual(out["agents"][0], {"name": "alpha", "harness": "claude", "status": "idle",
+                                            "workspace": "Project B", "title": "fix"})
+        self.assertNotIn("SECRET", json.dumps(out))
         self.refused("cmux_history", {"query": "--json"})
-        self.refused("cmux_activity", {"kind": "send"})
+        self.refused("cmux_activity", {"kind": "processes"})
 
     def test_instructions_say_when_screens_are_readable(self):
         self.assertIn("read any terminal", m.instructions(m.load_config()))
@@ -1140,8 +1101,7 @@ class ConfigTests(Base):
         self.assertIn("no settings file", str(cm.exception))
 
 
-AGENT_ITEM = "aaaaaaaa-0000-4000-8000-000000000001"
-USER_ITEM = "aaaaaaaa-0000-4000-8000-000000000002"
+AGENT_ITEM, USER_ITEM = ident("chk", 1), ident("chk", 2)
 
 
 class SidebarCleanupTests(Base):
@@ -1151,39 +1111,39 @@ class SidebarCleanupTests(Base):
         super().setUp()
         os.environ["CMUX_WORKSPACE_ID"] = OWN_ID
 
-    def write(self, name, text):
-        with open(os.path.join(self.t, name), "w") as f:
-            f.write(text)
+    def shows(self, status=("agent", "tests running")):
+        self.write_json("status.json", [{"workspace_id": WS1, "entries": [
+            {"key": status[0], "text": status[1]}, {"key": "build", "text": "compiling"}]}])
 
-    def show(self, status="agent=tests running"):
+    def show(self, status=("agent", "tests running")):
         """The tools a session uses, and what cmux then shows."""
         self.call("cmux_status", {"value": "tests running"})
         self.call("cmux_progress", {"value": 0.5})
         self.call("cmux_todo", {"action": "add", "text": "run tests"})
-        self.write("status.txt", status + "\nbuild=compiling\n")
-        self.write("todo.json", json.dumps({"items": [
-            {"id": AGENT_ITEM, "text": "run tests", "origin": "agent"},
-            {"id": USER_ITEM, "text": "run tests", "origin": "user"}]}))
+        self.shows(status)
+        self.write_json("checklist.json", [{"workspace_id": WS1, "items": [
+            {"id": AGENT_ITEM, "text": "run tests", "origin": "agent", "state": "todo"},
+            {"id": USER_ITEM, "text": "run tests", "origin": "user", "state": "todo"}]}])
 
     def record(self, pid=None):
         return os.path.join(self.t, "state", "cmux-safe-mcp", "sidebar", f"{pid or os.getpid()}.json")
 
     def cleared(self):
-        return [c["argv"] for c in self.calls()
-                if c["argv"][0] in ("clear-status", "clear-progress") or c["argv"][:2] == ["todo", "rm"]]
+        return [c["argv"] for c in self.calls() if c["argv"][2:4] in (["status", "clear"], ["progress", "clear"],
+                                                                      ["checklist", "remove"])]
 
     def test_end_clears_status_progress_and_own_items_only(self):
         self.show()
         m.end_sidebar(m.load_config())
-        self.assertEqual(self.cleared(), [["clear-status", "agent", "--workspace", OWN_ID],
-                                          ["clear-progress", "--workspace", OWN_ID],
-                                          ["todo", "rm", "--workspace", OWN_ID, AGENT_ITEM]])
+        own = ["workspace", WS1]
+        self.assertEqual(self.cleared(), [own + ["status", "clear", "agent"], own + ["progress", "clear"],
+                                          own + ["checklist", "remove", AGENT_ITEM]])
         self.assertFalse(os.path.exists(self.record()))
 
     def test_a_status_someone_changed_since_stays(self):
-        self.show(status="agent=another session's text")
+        self.show(status=("agent", "another session's text"))
         m.end_sidebar(m.load_config())
-        self.assertNotIn("clear-status", [a[0] for a in self.cleared()])
+        self.assertNotIn("status", [a[2] for a in self.cleared()])
 
     def test_what_the_session_cleared_itself_is_not_cleared_again(self):
         self.show()
@@ -1192,11 +1152,11 @@ class SidebarCleanupTests(Base):
         self.call("cmux_todo", {"action": "rm", "item": 1})
         before = len(self.cleared())
         m.end_sidebar(m.load_config())
-        self.assertEqual(self.cleared()[before:], [["todo", "rm", "--workspace", OWN_ID, AGENT_ITEM]])
+        self.assertEqual(self.cleared()[before:], [["workspace", WS1, "checklist", "remove", AGENT_ITEM]])
 
     def test_record_stays_when_cmux_refuses_and_the_next_server_sweeps_it(self):
         self.show()
-        self.write("cmux.fail", "")
+        open(os.path.join(self.t, "cmux.fail"), "w").close()
         m.end_sidebar(m.load_config())
         self.assertTrue(os.path.exists(self.record()))
         os.remove(os.path.join(self.t, "cmux.fail"))
@@ -1204,21 +1164,23 @@ class SidebarCleanupTests(Base):
         os.rename(self.record(), self.record(dead))
         live = os.getppid()
         with open(self.record(live), "w") as f:
-            json.dump({"workspace": "workspace:2", "status": {"x": "y"}, "progress": True, "todo": []}, f)
+            json.dump({"workspace": WS2, "status": {"x": "y"}, "progress": True, "todo": []}, f)
         m.sweep_sidebar(m.load_config())
         self.assertFalse(os.path.exists(self.record(dead)))
         self.assertTrue(os.path.exists(self.record(live)))
-        self.assertIn(["clear-progress", "--workspace", OWN_ID], self.cleared())
-        self.assertNotIn(["clear-progress", "--workspace", "workspace:2"], self.cleared())
+        self.assertIn(["workspace", WS1, "progress", "clear"], self.cleared())
+        self.assertNotIn(["workspace", WS2, "progress", "clear"], self.cleared())
 
     def test_a_bad_record_runs_nothing(self):
-        path = self.record(2 ** 22 + 1)
-        os.makedirs(os.path.dirname(path))
-        with open(path, "w") as f:
-            json.dump({"workspace": "--socket", "status": {"-x": "y"}, "progress": True, "todo": ["a"]}, f)
+        for n, rec in enumerate([{"workspace": "--socket", "status": {"-x": "y"}, "progress": True, "todo": ["a"]},
+                                 {"workspace": "workspace:1", "progress": True}]):  # a record of cmux before 2.0
+            path = self.record(2 ** 22 + 1 + n)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump(rec, f)
         m.sweep_sidebar(m.load_config())
         self.assertEqual(self.calls(), [])
-        self.assertFalse(os.path.exists(path))
+        self.assertEqual(os.listdir(os.path.dirname(path)), [])
 
     def server(self):
         return subprocess.Popen([sys.executable, SCRIPT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1229,7 +1191,7 @@ class SidebarCleanupTests(Base):
             "name": "cmux_status", "arguments": {"value": "tests running"}}}) + "\n")
         p.stdin.flush()
         self.assertFalse(json.loads(p.stdout.readline())["result"]["isError"])
-        self.write("status.txt", "agent=tests running\n")
+        self.shows()
 
     def test_server_clears_when_the_client_disconnects(self):
         p = self.server()
@@ -1237,7 +1199,7 @@ class SidebarCleanupTests(Base):
         p.stdin.close()
         self.assertEqual(p.wait(timeout=30), 0)
         p.stdout.close()
-        self.assertEqual(self.cleared(), [["clear-status", "agent", "--workspace", OWN_ID]])
+        self.assertEqual(self.cleared(), [["workspace", WS1, "status", "clear", "agent"]])
 
     def test_server_clears_when_it_is_terminated(self):
         p = self.server()
@@ -1246,7 +1208,7 @@ class SidebarCleanupTests(Base):
         p.wait(timeout=30)
         p.stdin.close()
         p.stdout.close()
-        self.assertEqual(self.cleared(), [["clear-status", "agent", "--workspace", OWN_ID]])
+        self.assertEqual(self.cleared(), [["workspace", WS1, "status", "clear", "agent"]])
 
 
 class ProtocolTests(Base):
@@ -1267,7 +1229,7 @@ class ProtocolTests(Base):
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "cmux-safe-mcp")
         self.assertIn("cmux_open", [t["name"] for t in out[1]["result"]["tools"]])
         self.assertFalse(out[2]["result"]["isError"])
-        self.assertIn("workspace:2", out[2]["result"]["content"][0]["text"])
+        self.assertIn(WS2, out[2]["result"]["content"][0]["text"])
         self.assertTrue(out[3]["result"]["isError"])
         self.assertEqual(out[4]["error"]["code"], -32601)
 
@@ -1384,6 +1346,7 @@ class TipsTests(Base):
 class FocusedTests(Base):
     """csafe focused: exit 0 only when the session's workspace is shown and cmux is in front."""
     WS = "AAAAAAAA-1111-4222-8333-444444444444"
+    SHOWN = ident("ws", 7)
 
     def setUp(self):
         super().setUp()
@@ -1405,37 +1368,34 @@ class FocusedTests(Base):
         with open(self.front, "w") as f:
             f.write(bundle)
 
-    def set_focus(self, workspace_id, workspace_ref="workspace:7"):
-        # As cmux 0.65 reports it: the pane in "focused" need not be the one you clicked.
-        with open(os.path.join(self.t, "identify.json"), "w") as f:
-            json.dump({"bundle_identifier": "com.example.cmux",
-                       "focused": {"surface_id": "BBBBBBBB-0000-4000-8000-000000000000",
-                                   "surface_ref": "surface:3", "workspace_id": workspace_id,
-                                   "workspace_ref": workspace_ref}}, f)
+    def set_focus(self, key, app=True):
+        """The workspace cmux shows (its key is what CMUX_WORKSPACE_ID holds), and the app's bundle id."""
+        self.write_json("focused.json", {"id": self.SHOWN, "name": "x", "extra": {"key": key}})
+        if app:
+            self.write_json("identify.json", {"bundle_id": "com.example.cmux", "socket_path": "/somewhere/s"})
 
     def run_focused(self):
         err = io.StringIO()
         with unittest.mock.patch("sys.stderr", err):
             return m.main(["csafe", "focused"]), err.getvalue()
 
-    def test_in_front_whichever_pane(self):
+    def test_in_front(self):
         self.set_focus(self.WS.lower())
         self.assertEqual(self.run_focused(), (0, ""))
-        argv = self.calls()[-1]["argv"]
-        self.assertEqual(argv, ["identify", "--json", "--id-format", "both", "--no-caller"])
+        self.assertEqual([c["argv"] for c in self.calls()], [["workspace", "focused", "show"], ["identify"]])
         self.assertIsNone(self.calls()[-1]["ws"])  # cmux never gets the workspace as a default target
 
-    def test_a_ref_works_too(self):
-        os.environ["CMUX_WORKSPACE_ID"] = "workspace:7"
-        self.set_focus("CCCCCCCC-0000-4000-8000-000000000000")
+    def test_a_workspace_id_works_too(self):
+        os.environ["CMUX_WORKSPACE_ID"] = self.SHOWN
+        self.set_focus("CCCCCCCC-0000-4000-8000-000000000000".lower())
         self.assertEqual(self.run_focused()[0], 0)
 
     def test_other_workspace_shown(self):
-        self.set_focus("CCCCCCCC-0000-4000-8000-000000000000", "workspace:8")
+        self.set_focus("cccccccc-0000-4000-8000-000000000000")
         self.assertEqual(self.run_focused(), (1, ""))
 
     def test_other_app_in_front(self):
-        self.set_focus(self.WS)
+        self.set_focus(self.WS.lower())
         self.set_front("com.example.browser")
         self.assertEqual(self.run_focused(), (1, ""))
 
@@ -1445,9 +1405,12 @@ class FocusedTests(Base):
         self.assertEqual(code, 2)
         self.assertIn("CMUX_WORKSPACE_ID is missing", err)
         os.environ["CMUX_WORKSPACE_ID"] = self.WS
-        code, err = self.run_focused()            # fake cmux has no identify.json: prints OK, no JSON
+        code, err = self.run_focused()            # nothing focused
+        self.assertEqual(code, 2)
+        self.set_focus(self.WS.lower(), app=False)
+        code, err = self.run_focused()            # the app is not reachable: prints OK, no JSON
         self.assertEqual((code, err.strip()), (2, "✖ cmux identify gave no JSON"))
-        self.set_focus(self.WS)
+        self.set_focus(self.WS.lower())
         os.remove(self.front)                     # lsappinfo says nothing
         code, err = self.run_focused()
         self.assertEqual(code, 2)
